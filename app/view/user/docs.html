@@ -21,7 +21,7 @@
   "tenant": "00000000-0000-4000-8000-000000000002"
 }</code></pre>
             <p>你可以执行以下命令获取上述信息</p>
-            <pre><code class="language-php">az ad sp create-for-rbac --role contributor</code></pre>
+            <pre><code class="language-php">az ad sp create-for-rbac --role contributor --scopes /subscriptions/$(az account list --query [].id -o tsv)</code></pre>
           </div>
         </div>
       </div>
