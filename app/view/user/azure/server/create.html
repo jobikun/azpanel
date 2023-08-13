@@ -47,8 +47,8 @@
                     <div class="mdui-col-sm-12 mdui-col-md-6">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">bookmark</i>
-                            <label class="mdui-textfield-label">列表备注（选填，留空时延用虚拟机名称设置）</label>
-                            <input class="mdui-textfield-input" id="vm_remark" required>
+                            <label class="mdui-textfield-label">列表备注（选填，留空时沿用虚拟机名称设置）</label>
+                            <input class="mdui-textfield-input" id="vm_remark">
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6">
@@ -217,7 +217,7 @@
                     <div class="mdui-dialog-title">创建确认</div>
                     <div class="mdui-dialog-content mdui-typo">若创建 IPv6 地址，这些虚拟机将无法更换 IPv4 地址，请按需选择。分配的 IPv6
                         地址可以在虚拟机详情查看，也可以使用
-                        IPv4 地址链接服务器后，执行 <code>curl ip.sb</code> 获取</div>
+                        IPv4 地址链接服务器后，执行 <code>curl ipv6.ip.sb</code> 获取</div>
                     <div class="mdui-dialog-actions">
                         <button class="mdui-btn mdui-ripple" mdui-dialog-confirm>确认</button>
                     </div>
