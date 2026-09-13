@@ -327,6 +327,11 @@ select {
     --az-provider-soft: #ecfdf5;
 }
 
+.az-provider-gcp {
+    --az-provider: #4285f4;
+    --az-provider-soft: #edf4ff;
+}
+
 .az-cloud-page .az-page-head {
     align-items: center;
 }

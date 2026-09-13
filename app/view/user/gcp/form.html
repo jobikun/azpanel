@@ -1,0 +1,32 @@
+{include file="../app/view/user/header.html" title="GCP 账户设置" /}
+<main class="az-main az-cloud-page az-provider-gcp" data-gcp-page="account-form" data-account-id="{$account.id}" data-proxy-id="{$account.proxy_id}">
+    <div class="az-page-head"><div class="az-page-heading"><span class="az-provider-icon"><i class="mdui-icon material-icons">vpn_key</i></span><div>
+        <p class="az-page-kicker">Google Cloud</p><h1 class="az-page-title">{if $account.id}编辑{else /}添加{/if} GCP 账户</h1>
+        <p class="az-page-subtitle">每条账户记录对应 JSON 密钥中的一个 GCP 项目。</p>
+    </div></div></div>
+    <form id="gcp-account-form" class="mdui-card az-form-card">
+        <div class="mdui-card-content">
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="name">账户名称</label><input class="mdui-textfield-input" id="name" name="name" value="{$account.name}" maxlength="128" required></div>
+            {if $account.id}<p>项目：{$account.project_id}<br>服务账号：{$account.client_email}</p>{/if}
+            <div class="mdui-textfield">
+                <label class="mdui-textfield-label" for="credentials">服务账号 JSON {if $account.id}（留空保留原密钥）{/if}</label>
+                <textarea class="mdui-textfield-input" id="credentials" name="credentials" rows="9" spellcheck="false" autocomplete="off" {if !$account.id}required{/if}></textarea>
+            </div>
+            <label for="gcp-json-file">或选择 JSON 密钥文件：</label><input id="gcp-json-file" type="file" accept=".json,application/json">
+            <p>需在 GCP 项目启用 Compute Engine API，并为服务账号授予实例管理权限。保存后可在账户列表点击「验证 / 配额」检查连接。</p>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="mark">备注</label><input class="mdui-textfield-input" id="mark" name="mark" value="{$account.mark}" maxlength="255"></div>
+            <label class="az-field" for="proxy_id"><span class="az-field-label">账户代理</span>
+                <select class="az-native-select" id="proxy_id" name="proxy_id">
+                    <option value="0" {if $account.proxy_id == 0}selected{/if}>不使用代理</option>
+                    <option value="-1" {if $account.proxy_id == -1}selected{/if}>使用默认代理池</option>
+                    {volist name="proxies" id="proxy"}<option value="{$proxy.id}" {if $account.proxy_id == $proxy.id}selected{/if}>{$proxy.name}</option>{/volist}
+                </select>
+            </label>
+            <p id="gcp-message" role="status" aria-live="polite"></p>
+        </div>
+        <div class="az-form-actions"><a class="mdui-btn az-btn-secondary" href="/user/gcp">取消</a><button type="submit" class="mdui-btn mdui-color-indigo">保存账户</button></div>
+    </form>
+</main>
+{include file="../app/view/user/gcp/common.html" /}
+{include file="../app/view/user/footer.html" /}
+</body></html>

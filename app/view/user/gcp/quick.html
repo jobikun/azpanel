@@ -1,0 +1,7 @@
+<div class="mdui-m-y-2 mdui-p-a-2" style="background: var(--az-provider-soft); border-radius: 10px">
+    <strong>常规 VPS 一键开机</strong>
+    <p data-gcp-quick-summary>{$quick_image} · {$quick_preset.machine_type} · {$quick_preset.disk_size} GB {$quick_preset.disk_type} · {$quick_preset.zone} · {$quick_preset.subnetwork} 子网 · 公网 IPv4</p>
+    <p>创建新实例，名称自动生成；使用 <strong>root</strong> 登录，密码取自 <a href="/user/profile#personalize-config" target="_blank" rel="noopener">个人资料 → 默认登录密码</a>。无需填写 SSH 公钥或其他参数。</p>
+    <p>default 子网需已存在，防火墙需允许 TCP 22。创建后等待密码初始化完成即可连接。</p>
+    <button type="button" id="gcp-quick-create" class="mdui-btn mdui-color-indigo mdui-ripple">一键开机</button>
+</div>

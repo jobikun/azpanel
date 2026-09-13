@@ -1,0 +1,26 @@
+{include file="../app/view/user/header.html" title="GCP 虚拟机" /}
+<main class="az-main az-cloud-page az-provider-gcp" data-gcp-page="instances">
+    <div class="az-page-head"><div class="az-page-heading"><span class="az-provider-icon"><i class="mdui-icon material-icons">memory</i></span><div>
+        <p class="az-page-kicker">Google Compute Engine</p><h1 class="az-page-title">GCP 虚拟机</h1>
+        <p class="az-page-subtitle">实时查询所选项目所有可用区的实例。</p>
+    </div></div><a id="gcp-create-link" class="mdui-btn mdui-color-indigo" href="/user/server/gcp/create">创建虚拟机</a></div>
+    <div class="mdui-card mdui-card-content">
+        <label class="az-field" for="account_id"><span class="az-field-label">GCP 账户 / 项目</span><select id="account_id" class="az-native-select">
+            {volist name="accounts" id="account"}<option value="{$account.id}" {if $selected_id == $account.id}selected{/if}>{$account.name} · {$account.project_id}</option>{/volist}
+        </select></label>
+        {include file="../app/view/user/gcp/quick.html" /}
+        <button id="gcp-refresh" class="mdui-btn mdui-color-indigo mdui-m-t-2">刷新实例</button>
+        <label for="gcp-quota-zone" class="mdui-m-l-2">区域配额（填写可用区）</label>
+        <input id="gcp-quota-zone" placeholder="例如 asia-east1-b" aria-label="查询配额的可用区">
+        <button id="gcp-region-quota" class="mdui-btn">查询配额</button>
+        <p id="gcp-message" role="status" aria-live="polite"></p>
+        <p id="gcp-warnings" class="mdui-text-color-orange-800" role="status"></p>
+    </div>
+    <div class="mdui-card az-data-card mdui-m-t-2"><div class="mdui-table-fluid">
+        <table class="mdui-table"><thead><tr><th>实例 / 备注</th><th>可用区</th><th>机型</th><th>状态</th><th>IP 地址</th><th>操作</th></tr></thead><tbody id="gcp-instances"></tbody></table>
+    </div></div>
+    <div id="gcp-quota" class="mdui-card mdui-card-content mdui-m-t-2" hidden><h3 id="gcp-quota-title"></h3><div class="mdui-table-fluid"><table class="mdui-table"><thead><tr><th>配额项目</th><th>已使用</th><th>上限</th></tr></thead><tbody id="gcp-quota-rows"></tbody></table></div></div>
+</main>
+{include file="../app/view/user/gcp/common.html" /}
+{include file="../app/view/user/footer.html" /}
+</body></html>

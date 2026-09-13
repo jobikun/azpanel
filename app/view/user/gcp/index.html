@@ -1,0 +1,36 @@
+{include file="../app/view/user/header.html" title="GCP 账户" /}
+<main class="az-main az-cloud-page az-provider-gcp" data-gcp-page="accounts">
+    <div class="az-page-head">
+        <div class="az-page-heading"><span class="az-provider-icon"><i class="mdui-icon material-icons">cloud</i></span><div>
+            <p class="az-page-kicker">Google Cloud</p><h1 class="az-page-title">GCP 账户</h1>
+            <p class="az-page-subtitle">使用服务账号管理项目内的 Compute Engine 虚拟机。</p>
+        </div></div>
+        <a class="mdui-btn mdui-color-indigo mdui-ripple" href="/user/gcp/create">添加账户</a>
+    </div>
+    <p id="gcp-message" role="status" aria-live="polite"></p>
+    <div class="mdui-card az-data-card"><div class="mdui-table-fluid">
+        <table class="mdui-table"><thead><tr><th>账户</th><th>项目 ID</th><th>服务账号</th><th>备注</th><th>操作</th></tr></thead><tbody>
+        {volist name="accounts" id="account"}
+        <tr>
+            <td>{$account.name}</td><td>{$account.project_id}</td><td>{$account.client_email}</td><td>{$account.mark}</td>
+            <td>
+                <a class="mdui-btn mdui-btn-dense" href="/user/server/gcp?id={$account.id}">虚拟机</a>
+                <a class="mdui-btn mdui-btn-dense" href="/user/server/gcp/create?id={$account.id}">创建</a>
+                <a class="mdui-btn mdui-btn-dense" href="/user/gcp/{$account.id}/edit">编辑</a>
+                <button class="mdui-btn mdui-btn-dense" data-gcp-check="{$account.id}">验证 / 配额</button>
+                <button class="mdui-btn mdui-btn-dense mdui-text-color-red" data-gcp-delete-account="{$account.id}">移除</button>
+            </td>
+        </tr>
+        {/volist}
+        {if count($accounts) == 0}<tr class="az-empty-row"><td colspan="5">尚未添加 GCP 账户，点击右上角添加服务账号。</td></tr>{/if}
+        </tbody></table>
+    </div></div>
+    <div id="gcp-quota" class="mdui-card mdui-card-content mdui-m-t-2" hidden>
+        <h3 id="gcp-quota-title"></h3>
+        <p>这里显示项目全局配额；区域 CPU 和公网地址配额可在虚拟机列表查询。验证成功不代表所有创建权限和区域容量都可用。</p>
+        <div class="mdui-table-fluid"><table class="mdui-table"><thead><tr><th>配额项目</th><th>已使用</th><th>上限</th></tr></thead><tbody id="gcp-quota-rows"></tbody></table></div>
+    </div>
+</main>
+{include file="../app/view/user/gcp/common.html" /}
+{include file="../app/view/user/footer.html" /}
+</body></html>

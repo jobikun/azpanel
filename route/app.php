@@ -84,6 +84,15 @@ Route::get('/user/server/azure/rule/log',         'UserAzureServerRule/log');
 Route::resource('/user/aws',                      'UserAws');
 Route::post('/user/aws/search',                   'UserAws/searchAccount');
 
+// GCP 账户与 Compute Engine 实例
+Route::resource('/user/gcp',                      'UserGcp');
+Route::get('/user/server/gcp/options',            'UserGcpServer/options');
+Route::get('/user/server/gcp/operation',          'UserGcpServer/operation');
+Route::post('/user/server/gcp/changeip',          'UserGcpServer/changeIp');
+Route::post('/user/server/gcp/addipv4',           'UserGcpServer/addIpv4');
+Route::post('/user/server/gcp/quick',             'UserGcpServer/quickCreate');
+Route::resource('/user/server/gcp',               'UserGcpServer');
+
 Route::get('/user/alibaba/:id/httpdns',                  'UserAlibaba/manage');
 Route::get('/user/alibaba/:id/httpdns/zones',            'UserAlibaba/zones');
 Route::get('/user/alibaba/:id/httpdns/connection',       'UserAlibaba/connection');

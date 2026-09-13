@@ -1,0 +1,39 @@
+{include file="../app/view/user/header.html" title="创建 GCP 虚拟机" /}
+<main class="az-main az-cloud-page az-provider-gcp" data-gcp-page="create-instance">
+    <div class="az-page-head"><div class="az-page-heading"><span class="az-provider-icon"><i class="mdui-icon material-icons">add_to_queue</i></span><div>
+        <p class="az-page-kicker">Google Compute Engine</p><h1 class="az-page-title">创建 GCP 虚拟机</h1>
+        <p class="az-page-subtitle">选择账户一键创建常规 VPS，或自行配置参数和 SSH 公钥。</p>
+    </div></div></div>
+    <form id="gcp-instance-form" class="mdui-card az-form-card">
+        <div class="mdui-card-content">
+            <label class="az-field" for="account_id"><span class="az-field-label">账户 / 项目</span><select class="az-native-select" id="account_id" name="account_id" required>
+                {volist name="accounts" id="account"}<option value="{$account.id}" {if $selected_id == $account.id}selected{/if}>{$account.name} · {$account.project_id}</option>{/volist}
+            </select></label>
+            {include file="../app/view/user/gcp/quick.html" /}
+            <p id="gcp-message" role="status" aria-live="polite"></p>
+            <h3>自定义创建</h3>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="name">实例名称</label><input class="mdui-textfield-input" id="name" name="name" placeholder="例如 my-vps-01" pattern="[a-z]([a-z0-9-]{0,61}[a-z0-9])?" maxlength="63" required></div>
+            <label class="az-field" for="zone"><span class="az-field-label">可用区</span><select class="az-native-select" id="zone" name="zone" required disabled></select></label>
+            <label class="az-field" for="machine_type"><span class="az-field-label">机型（x86 / Persistent Disk）</span><select class="az-native-select" id="machine_type" name="machine_type" required disabled></select></label>
+            <label class="az-field" for="subnetwork"><span class="az-field-label">子网（所选可用区所在区域）</span><select class="az-native-select" id="subnetwork" name="subnetwork" required disabled></select></label>
+            <p>使用项目已有的 VPC 子网。请确保网络有公网默认路由，并在 VPC 防火墙中放行你的来源 IP 到 TCP 22；应用端口也需要对应入站规则。</p>
+            <label class="az-field" for="image"><span class="az-field-label">操作系统</span><select class="az-native-select" id="image" name="image">
+                {volist name="images" id="image"}<option value="{$key}">{$image.label}</option>{/volist}
+            </select></label>
+            <label class="az-field" for="disk_type"><span class="az-field-label">系统盘类型</span><select class="az-native-select" id="disk_type" name="disk_type"><option value="pd-balanced">Balanced Persistent Disk</option><option value="pd-standard">Standard Persistent Disk</option><option value="pd-ssd">SSD Persistent Disk</option></select></label>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="disk_size">系统盘大小（GB）</label><input class="mdui-textfield-input" id="disk_size" name="disk_size" type="number" min="10" max="65536" step="1" value="20" required></div>
+            <label class="mdui-checkbox"><input type="checkbox" name="public_ipv4" value="1" checked><i class="mdui-checkbox-icon"></i>分配临时公网 IPv4（Premium，可能单独计费）</label>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="username">SSH 用户名</label><input class="mdui-textfield-input" id="username" name="username" value="vps" pattern="[a-z_][a-z0-9_-]{0,31}" maxlength="32" required></div>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="ssh_key">SSH 公钥（一行 ssh-ed25519 / ssh-rsa / ecdsa 公钥）</label><textarea class="mdui-textfield-input" id="ssh_key" name="ssh_key" rows="3" spellcheck="false" required></textarea></div>
+            <p>使用实例级 SSH 密钥，屏蔽项目 SSH 密钥；若组织强制 OS Login，请改用 GCP 控制台创建并配置登录。虚拟机不附加服务账号。</p>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="tags">网络标记（英文逗号分隔，用于匹配已有防火墙规则）</label><input class="mdui-textfield-input" id="tags" name="tags" placeholder="例如 http-server,https-server"></div>
+            <div class="mdui-textfield"><label class="mdui-textfield-label" for="description">实例备注</label><input class="mdui-textfield-input" id="description" name="description" maxlength="512"></div>
+            <details><summary>高级：启动脚本</summary><div class="mdui-textfield"><label class="mdui-textfield-label" for="startup_script">以 root 执行，每次启动都会运行，请使用幂等脚本</label><textarea class="mdui-textfield-input" id="startup_script" name="startup_script" rows="6" spellcheck="false" placeholder="#!/bin/bash"></textarea></div></details>
+            <p>机型列表不代表区域有可用容量。创建受项目配额、组织策略和镜像大小限制；系统盘默认随实例删除。</p>
+        </div>
+        <div class="az-form-actions"><a class="mdui-btn az-btn-secondary" href="/user/server/gcp">返回列表</a><button id="gcp-reload-options" type="button" class="mdui-btn">重新加载选项</button><button id="gcp-create" type="submit" class="mdui-btn mdui-color-indigo" disabled>创建实例</button></div>
+    </form>
+</main>
+{include file="../app/view/user/gcp/common.html" /}
+{include file="../app/view/user/footer.html" /}
+</body></html>
