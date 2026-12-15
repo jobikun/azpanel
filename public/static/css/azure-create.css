@@ -1,0 +1,48 @@
+.av-create * {box-sizing:border-box}
+.av-create .page-line h1 {display:flex;align-items:center;gap:12px;margin:0}
+.av-create .page-line img {width:30px}
+.av-create a,.av-create .av-link {color:var(--blue)}
+.av-create .av-link {border:0;padding:0;background:none;margin-left:auto;font-size:13px;font-weight:500}
+.av-create .av-link:hover,.av-create a:hover {text-decoration:underline}
+.av-create button:disabled {cursor:not-allowed;opacity:.55}
+.av-create .box,.av-create dialog {padding:22px}
+.av-notice {background:#fff7e8;color:#894d0a;border:1px solid #f6e0b6;border-radius:10px;padding:14px 18px;margin-bottom:18px}
+.av-columns {display:grid;grid-template-columns:minmax(0,1fr) clamp(270px,23vw,340px);gap:20px;align-items:start}
+.av-stack {display:grid;min-width:0;gap:18px}
+.av-create h2 {margin:0 0 20px;font-size:17px;font-weight:600;display:flex;align-items:center;gap:11px}
+.av-create h2 span {border-radius:9px;background:#eaf1ff;color:var(--blue);font-size:14px;text-align:center;width:28px;line-height:28px}
+.av-create summary {cursor:pointer;font-weight:600}
+.av-create summary + div,#nyanpass_options {margin-top:18px}
+.av-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.av-fields label {display:block;margin:0;font-weight:500;color:#374762;min-width:0}
+.av-fields .wide {grid-column:1/-1}
+.av-create :is(input:not([type=checkbox]),select,textarea) {display:block;appearance:auto;width:100%;min-width:0;padding:9px 11px;background:white;color:var(--ink);font-family:inherit;font-weight:400;font-size:14px;line-height:1.4;border:1px solid #d8e0ef;margin:7px 0 0;border-radius:8px;min-height:40px}
+.av-create :is(input,textarea,select):focus {outline:2px solid #3675f533;border-color:var(--blue)}
+.av-create textarea {resize:vertical}
+.av-create input[type=checkbox] {accent-color:var(--blue);vertical-align:-2px;margin-right:6px}
+.av-create small {color:var(--muted);font-size:13px;line-height:1.65}
+.av-create .av-error {color:#bb432a}
+.av-create .av-divider {border-top:1px solid var(--line);margin-top:18px;padding-top:18px}
+#av-password {position:relative}
+#av-password button {bottom:7px}
+#av-password input {padding-right:55px}
+.av-create aside {position:sticky;top:calc(var(--bar) + 18px)}
+.av-create dl {display:grid;grid-template-columns:auto 1fr;gap:13px 18px;margin:0}
+.av-create dt {font-weight:400;color:var(--muted)}
+.av-create dd {margin:0;text-align:right;overflow-wrap:anywhere}
+.av-create #create {margin-top:20px;width:100%;height:42px}
+#av-price {color:var(--blue);margin:10px 0;font-weight:500}
+#av-message {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
+#av-dialog .actions {justify-content:flex-end;margin-top:20px}
+#av-dialog progress {width:100%;accent-color:var(--blue)}
+@media(max-width:1120px){
+    .av-columns {grid-template-columns:minmax(0,1fr)}
+    .av-create aside {position:static}
+}
+@media(max-width:620px){
+    .av-create .page-line {flex-wrap:wrap;gap:8px}
+    .av-create .page-line h1 {font-size:21px}
+    .av-fields {grid-template-columns:minmax(0,1fr);gap:13px}
+    .av-create .box,.av-create dialog {padding:17px}
+    .av-create :is(input:not([type=checkbox]),textarea,select) {font-size:16px}
+}

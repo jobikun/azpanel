@@ -53,21 +53,21 @@
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">lock</i>
                             <label class="mdui-textfield-label">登录密码（选填）</label>
-                            <textarea class="mdui-textfield-input" id="passwd"></textarea>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="passwd">
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6" id="aws_ak_element">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">apps</i>
                             <label class="mdui-textfield-label">Access Key</label>
-                            <textarea class="mdui-textfield-input" id="aws_ak" required></textarea>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="aws_ak" required>
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6" id="aws_sk_element">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">vpn_key</i>
                             <label class="mdui-textfield-label">Secret Key</label>
-                            <textarea class="mdui-textfield-input" id="aws_sk" required></textarea>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="aws_sk" required>
                         </div>
                     </div>
                     <div class="mdui-col-12" id="batch_addition_element">
@@ -151,7 +151,6 @@
     var add_mode = 'single'; // multiple
     $("#batch_addition_element").hide();
     $('input[type="checkbox"][value="ap-northeast-1"]').prop('checked', true);
-    $('input[type="checkbox"][value="ap-northeast-1"]').prop('disabled', true);
 
     $('.mdui-switch input').on('change', function () {
         add_mode = $(this).is(':checked') ? 'multiple' : 'single';
@@ -355,7 +354,6 @@
                 $('input[type="checkbox"]:not(.exclude):checked').each(function () {
                     regions.push($(this).val());
                 });
-                console.log(regions);
                 // ajax
                 $.ajax({
                     method: 'POST',

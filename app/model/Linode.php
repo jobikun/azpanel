@@ -9,4 +9,5 @@ class Linode extends Model
 {
     protected $pk = 'id';
     protected $table = 'linode';
+    protected $hidden = ['token'];
 }

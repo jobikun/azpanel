@@ -1,4 +1,5 @@
 {include file="../app/view/user/header.html" title="虚拟机统计" /}
+<script src="/static/js/anychart-base.min.js"></script>
 
 <div class="mdui-container-fluid az-main az-cloud-page az-provider-azure">
     <div class="mdui-row">
@@ -10,6 +11,7 @@
             </div>
 
             <div class="mdui-typo">
+                {if $no_metrics}<p role="status">暂未获取到云端指标，请检查监控读取权限、实例状态或选择其他日期。下方仍可查看本地流量记录。</p>{/if}
                 {if $chart_day != null}
                 <p>此虚拟机在 {$chart_day} 日的数据图表。查看
                     <a href="/user/server/azure/{$server->id}/chart/{:input('gap') + 1}">上一日</a>
@@ -48,6 +50,7 @@
                     </div>
                 </div>
 
+{if $show_credits}
                 <div class="mdui-col-md-6 mdui-col-sm-12 mdui-m-t-2">
                     <div class="mdui-card">
                         <div class="mdui-card-content">
@@ -56,6 +59,7 @@
                     </div>
                 </div>
 
+{/if}
                 <div class="mdui-col-md-6 mdui-col-sm-12 mdui-m-t-2">
                     <div class="mdui-card">
                         <div class="mdui-card-content">
@@ -69,8 +73,8 @@
             <p class="mdui-m-t-2" style="color: #3F51B5; font-size: 24px">历史用量</p>
 
             <div class="mdui-typo">
-                <p>累计出向流量：<code>{$total_in_traffic_usage}</code> GB</p>
-                <p>累计入向流量：<code>{$total_out_traffic_usage}</code> GB</p>
+                <p>累计入向流量：<code>{$total_in_traffic_usage}</code> GB</p>
+                <p>累计出向流量：<code>{$total_out_traffic_usage}</code> GB</p>
                 <p>* 上方数据从此虚拟机添加至此面板开始管理之日起开始统计，统计数值不包含添加之前所产生的数据</p>
             </div>
 
@@ -79,8 +83,8 @@
                     <thead>
                         <tr>
                             <th>#</th>
-                            <th>上传</th>
-                            <th>下载</th>
+                            <th>入向 (GB)</th>
+                            <th>出向 (GB)</th>
                             <th>日期</th>
                         </tr>
                     </thead>
@@ -137,6 +141,7 @@
     });
 </script>
 
+{if $show_credits}
 <script>
     anychart.onDocumentReady(function () {
 
@@ -168,6 +173,7 @@
         chart.draw();
     });
 </script>
+{/if}
 
 <script>
     anychart.onDocumentReady(function () {

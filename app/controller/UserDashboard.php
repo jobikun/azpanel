@@ -13,6 +13,10 @@ use app\model\SshKey;
 use app\model\User;
 use phpseclib3\Crypt\RSA;
 use think\facade\View;
+use app\service\CloudInventory;
+use app\service\CloudToken;
+use app\service\PublicEndpoint;
+use think\facade\Db;
 
 class UserDashboard extends UserBase
 {
@@ -22,7 +26,14 @@ class UserDashboard extends UserBase
             ->order('id', 'desc')
             ->select();
 
-        View::assign('anns', $anns);
+        $owner = (int) session('user_id');
+        $email = (string) User::where('id', $owner)->value('email');
+        View::assign([
+            'anns' => $anns,
+            'counts' => CloudInventory::forUser($owner),
+            'proxies' => Db::table('user_proxy')->where(['user_id' => $owner, 'enabled' => 1])->count(),
+            'logs' => LoginLog::where('email', $email)->order('id', 'desc')->limit(4)->select(),
+        ]);
         return View::fetch('../app/view/user/index.html');
     }
 
@@ -49,6 +60,7 @@ class UserDashboard extends UserBase
     public function shareList()
     {
         $records = Share::where('user_id', session('user_id'))
+            ->field('id,count,is_use,created_at')
             ->order('id', 'desc')
             ->paginate(30);
 
@@ -56,7 +68,49 @@ class UserDashboard extends UserBase
 
         View::assign('page', $page);
         View::assign('records', $records);
+        View::assign('share_ttl', Share::TTL);
         return View::fetch('../app/view/user/share.html');
+    }
+
+    public function copyShare($id)
+    {
+        $record = Share::where('user_id', session('user_id'))->field('token,created_at,is_use')->find($id);
+        if (!$record || !$record->available(time()) || !Share::validToken((string) $record->token)) {
+            return json(Tools::msg('0', '复制失败', '链接不存在、已领取或已过期'), 404);
+        }
+        return json(['status' => 1, 'path' => PublicEndpoint::shareLink($record->token)])
+            ->header(['Cache-Control' => 'no-store']);
+    }
+
+    public function renewShare($id)
+    {
+        $owner = (int) session('user_id');
+        $record = Share::where('user_id', $owner)->find($id);
+        $now = time();
+        if (!$record || (string) $record->is_use !== '0' || (int) $record->created_at > $now - Share::TTL
+            || !Share::validToken((string) $record->token)) {
+            return json(Tools::msg('0', '签发失败', '仅可重新签发本人已过期且未领取的链接'), 404);
+        }
+        try {
+            $token = bin2hex(random_bytes(32));
+            $plain = CloudToken::open($record->content, 'share:' . $record->token);
+            if (!json_decode($plain, true, 16, JSON_THROW_ON_ERROR)) {
+                throw new \RuntimeException();
+            }
+            $sealed = CloudToken::seal($plain, 'share:' . $token);
+            if (strlen($sealed) > 65535) {
+                throw new \RuntimeException();
+            }
+            $changed = Share::where('id', $id)->where('user_id', $owner)->where('token', $record->token)
+                ->where('is_use', 0)->where('created_at', '<=', $now - Share::TTL)
+                ->update(['created_at' => $now, 'token' => $token, 'content' => $sealed]);
+            if ($changed !== 1) {
+                throw new \RuntimeException();
+            }
+            return json(Tools::msg('1', '签发成功', '原链接已失效，请复制新链接'));
+        } catch (\Throwable $error) {
+            return json(Tools::msg('0', '签发失败', '请检查密钥和记录状态，刷新后再试'));
+        }
     }
 
     public function loginLog()
@@ -81,6 +135,8 @@ class UserDashboard extends UserBase
         $telegram = Config::group('telegram');
         $switch = Config::group('switch');
         $personalise = json_decode($profile->personalise, true);
+        unset($personalise['vm_default_credentials'], $telegram['telegram_token']);
+        $profile = $profile->hidden(['passwd', 'personalise'])->toArray();
 
         $refresh_setting = AutoRefresh::where('user_id', $user_id)->find();
         if ($refresh_setting === null) {
@@ -159,7 +215,10 @@ class UserDashboard extends UserBase
     public function savePersonalise()
     {
         $vm_user = input('vm_default_identity/s');
-        $vm_passwd = input('vm_default_credentials/s');
+        $user = User::find(session('user_id'));
+        $previous = json_decode((string) $user->personalise, true) ?: [];
+        $vm_passwd = input('vm_default_credentials/s', '');
+        $keepPassword = $vm_passwd === '' && !empty($previous['vm_default_credentials']);
         $prohibit_user = ['root', 'admin', 'centos', 'debian', 'ubuntu'];
 
         if (in_array($vm_user, $prohibit_user)) {
@@ -174,7 +233,7 @@ class UserDashboard extends UserBase
         $lowercase = preg_match('@[a-z]@', $vm_passwd);
         $number = preg_match('@[0-9]@', $vm_passwd);
 
-        if (!$uppercase || !$lowercase || !$number || strlen($vm_passwd) < 12 || strlen($vm_passwd) > 72) {
+        if (!$keepPassword && (!$uppercase || !$lowercase || !$number || strlen($vm_passwd) < 12 || strlen($vm_passwd) > 72)) {
             return json(Tools::msg('0', '保存失败', '密码不符合规范，请阅读创建虚拟机页面的使用说明'));
         }
 
@@ -185,11 +244,10 @@ class UserDashboard extends UserBase
             'vm_disk_size' => input('vm_disk_size/s'),
             'vm_default_script' => input('vm_default_script/s'),
             'vm_default_identity' => input('vm_default_identity/s'),
-            'vm_default_credentials' => input('vm_default_credentials/s'),
+            'vm_default_credentials' => $keepPassword ? $previous['vm_default_credentials'] : $vm_passwd,
         ];
 
-        $user = User::find(session('user_id'));
-        $user->personalise = json_encode($personalise);
+        $user->personalise = json_encode($personalise + $previous, JSON_THROW_ON_ERROR);
         $user->save();
 
         return json(Tools::msg('1', '保存结果', '保存成功'));
@@ -220,6 +278,9 @@ class UserDashboard extends UserBase
 
     public function createSshKey()
     {
+        if (SshKey::where('user_id', session('user_id'))->find()) {
+            return json(Tools::msg('0', '创建失败', '已存在密钥，请先重置'), 409);
+        }
         $ssh_key = RSA::createKey();
         $name = date('Ymd') . '.pem';
         $public = $ssh_key->getPublicKey()->toString('OpenSSH');
@@ -232,7 +293,7 @@ class UserDashboard extends UserBase
         $key->created_at = time();
         $key->save();
 
-        return download($private, $name, true);
+        return download($private, $name, true)->header(['Cache-Control' => 'no-store']);
     }
 
     public function resetSshKey()

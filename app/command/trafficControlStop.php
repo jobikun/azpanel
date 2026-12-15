@@ -33,27 +33,13 @@ class trafficControlStop extends Command
             ->select();
 
         foreach ($servers as $server) {
-            $rule = ControlRule::find($server->rule);
-
-            if ($rule->switch === 1) {
-                $stop_time = time() - 28800;
-                $start_time = time() - ($rule->interval * 3600) - 28800;
-                $stop_time = date('Y-m-d\T H:i:s\Z', $stop_time);
-                $start_time = date('Y-m-d\T H:i:s\Z', $start_time);
-
+            $rule = ControlRule::where('user_id', $server->user_id)->find($server->rule);
+            if ($rule && (int) $rule->switch === 1) {
+                $now = time();
+                $start_time = gmdate('Y-m-d\TH:i:s\Z', $now - $rule->interval * 3600);
+                $stop_time = gmdate('Y-m-d\TH:i:s\Z', $now);
                 try {
-                    //$pointer = ($rule->index == 'traffic_in') ? '3' : '4';
-                    $statistics = AzureApi::getVirtualMachineStatistics($server, $start_time, $stop_time);
-                    foreach ($statistics['value'] as $key => $value) {
-                        if ($value['name']['value'] === 'Network In Total') {
-                            $in_indicator_usage_raw = $statistics['value'][$key]['timeseries']['0']['data'];
-                        }
-                        if ($value['name']['value'] === 'Network Out Total') {
-                            $out_indicator_usage_raw = $statistics['value'][$key]['timeseries']['0']['data'];
-                        }
-                    }
-                    $in_indicator_usage = UserAzureServer::processNetworkData($in_indicator_usage_raw, true);
-                    $out_indicator_usage = UserAzureServer::processNetworkData($out_indicator_usage_raw, true);
+                    [$in_indicator_usage, $out_indicator_usage] = UserAzureServer::networkUsage($server, $start_time, $stop_time);
 
                     $poweroff = false;
                     if ($rule->index === 'traffic_in') {
@@ -90,7 +76,7 @@ class trafficControlStop extends Command
                                     $text = "虚拟机 {$server->name} 触发流量控制规则 {$rule->name} ，计划 {$rule->time} 小时后重新启动";
                                     Notify::telegram($user->notify_tgid, $text);
                                 } catch (\Exception $e) {
-                                    Log::write($e->getMessage(), 'push_error');
+                                    Log::write('推送失败，请检查通知配置', 'push_error');
                                 }
                             }
                         }
@@ -116,7 +102,7 @@ class trafficControlStop extends Command
                         $task->save();
                     }
                 } catch (\Exception $e) {
-                    Log::write($e->getLine() . ':' . $e->getMessage(), 'traffic_control_stop_error');
+                    Log::write('流量控制执行失败，实例记录 ' . $server->id, 'traffic_control_stop_error');
                 }
             }
         }

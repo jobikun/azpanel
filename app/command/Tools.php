@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace app\command;
 
-use app\controller\AzureApi;
 use app\controller\UserAzureServer;
 use app\model\AzureServer;
 use app\model\Config;
@@ -24,39 +23,23 @@ class Tools extends Command
             ->where('skip', 0)
             ->select();
 
-        $start_time = date('Y-m-d\T 16:00:00\Z', strtotime(Carbon::parse('+2 days ago')->toDateTimeString()));
-        $stop_time = date('Y-m-d\T 16:00:00\Z', strtotime(Carbon::parse('+1 days ago')->toDateTimeString()));
-
-        // dump($start_time);
-        // dump($stop_time);
+        $day = Carbon::today()->subDay();
+        $start_time = gmdate('Y-m-d\TH:i:s\Z', $day->timestamp);
+        $stop_time = gmdate('Y-m-d\TH:i:s\Z', Carbon::today()->timestamp);
 
         foreach ($servers as $server) {
             try {
-                $statistics = AzureApi::getVirtualMachineStatistics($server, $start_time, $stop_time);
-                foreach ($statistics['value'] as $key => $value) {
-                    if ($value['name']['value'] === 'Network In Total') {
-                        $network_in_total = $statistics['value'][$key]['timeseries']['0']['data'];
-                    }
-                    if ($value['name']['value'] === 'Network Out Total') {
-                        $network_out_total = $statistics['value'][$key]['timeseries']['0']['data'];
-                    }
-                }
-
-                $in_total = UserAzureServer::processNetworkData($network_in_total, true);
-                $out_total = UserAzureServer::processNetworkData($network_out_total, true);
-
+                [$in_total, $out_total] = UserAzureServer::networkUsage($server, $start_time, $stop_time);
                 $statistic = new Traffic();
                 $statistic->u = $in_total;
                 $statistic->d = $out_total;
-                $statistic->date = date('Y-m-d', strtotime(Carbon::parse('+1 days ago')->toDateTimeString()));
+                $statistic->date = $day->toDateString();
                 $statistic->uuid = $server->vm_id;
                 $statistic->created_at = time();
                 $statistic->save();
             } catch (\Exception $e) {
-                $text = 'The virtual machine ' . $server->vm_id . ' or its resource group does not exist.';
-                Log::write($text, 'error');
-                $server->skip = 1;
-                $server->save();
+                // A temporary metrics error must not permanently disable this VM's traffic checks.
+                Log::write('流量统计失败，请核对监控权限和网络。实例记录 ' . $server->id, 'error');
             }
         }
     }

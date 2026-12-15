@@ -27,11 +27,11 @@
                     <tbody>
                         {foreach $groups['value'] as $group}
                         <tr>
-                            <td>{$group.name}</td>
-                            <td>{$group.type}</td>
-                            <td>{$group.sku.name ?? 'null'}</td>
-                            <td>{$group.sku.tier ?? 'null'}</td>
-                            <td>{$group.location}</td>
+                            <td>{$group.name ?? '—'}</td>
+                            <td>{$group.type ?? '—'}</td>
+                            <td>{$group.sku.name ?? '—'}</td>
+                            <td>{$group.sku.tier ?? '—'}</td>
+                            <td>{$group.location ?? '—'}</td>
                         </tr>
                         {/foreach}
                     </tbody>
@@ -44,10 +44,6 @@
     </div>
 </div>
 </body>
-
-<script>
-    $("td:contains('null')").css("font-style", "italic");
-</script>
 
 {include file="../app/view/user/footer.html" /}
 

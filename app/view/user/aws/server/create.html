@@ -1,532 +1,160 @@
-{include file="../app/view/user/header.html" title="AWS 创建虚拟机" /}
-
-<main class="az-main az-cloud-page az-provider-aws">
-    <div class="az-page-head">
-        <div class="az-page-heading">
-            <span class="az-provider-icon"><i class="mdui-icon material-icons">add_to_queue</i></span>
-            <div>
-                <p class="az-page-kicker">Amazon EC2</p>
-                <h1 class="az-page-title">创建 AWS 虚拟机</h1>
-                <p class="az-page-subtitle">选择区域、实例规格、镜像和网络模式来创建 EC2。</p>
-            </div>
-        </div>
+{include file="../app/view/user/header.html" title="AWS / 创建实例" /}
+<link rel="stylesheet" href="/static/css/aws-create.css?v=20261215">
+<main class="az-main ec-launch">
+    <div class="page-line">
+        <h1><img src="/static/img/aws.svg" width="38" alt=""> 创建 EC2 实例</h1>
+        <a class="btnx" href="/user/server/aws">返回实例列表</a>
     </div>
-
-            <div class="mdui-typo">
-                <div class="mdui-panel" mdui-panel>
-
-                    <div class="mdui-panel-item">
-                        <div class="mdui-panel-item-header">
-                            <div class="mdui-panel-item-title">使用说明</div>
-                            <i class="mdui-panel-item-arrow mdui-icon material-icons">keyboard_arrow_down</i>
-                        </div>
-                        <div class="mdui-panel-item-body">
-                            <ul>
-                                <li>归属账户默认使用最新添加的</li>
-                                <li>只显示状态为 <code>Enabled</code> 的账户</li>
-                                <li>创建多个虚拟机时，备注和名称的填写需使用英文逗号分隔</li>
-                            </ul>
-                        </div>
-                    </div>
+    {if empty($accounts)}
+    <p class="box">还没有可用的 AWS 账户。<a href="/user/aws/create">添加账户</a> 后即可提交创建请求。</p>
+    {/if}
+    <form method="post" id="ec-form" action="/user/server/aws" data-csrf="{$csrf}">
+        <div class="ec-steps">
+            <section class="box">
+                <h2><span>1</span>账户与实例</h2>
+                <div class="ec-grid">
+                    <label>归属账户
+                        <select id="vm_account" name="vm_account" required>
+                            {volist name="accounts" id="account"}
+                            <option value="{$account.id}" data-proxy="{$account.proxy_id}">{$account.email} · #{$account.id}</option>
+                            {/volist}
+                        </select>
+                        {if $designated}<a href="/user/server/aws/create">切换账户</a>{/if}
+                    </label>
+                    <label>部署区域
+                        <select id="vm_location" name="vm_location">
+                            {volist name="locations" id="location"}
+                            <option value="{$key}">{$location} · {$key}</option>
+                            {/volist}
+                        </select>
+                    </label>
+                    <label>实例名称<input id="vm_name" name="vm_name" required placeholder="web-01, web-02"></label>
+                    <label>列表备注（可选）<input id="vm_remark" name="vm_remark" placeholder="留空使用实例名称"></label>
                 </div>
-            </div>
-
-            <div class="mdui-card mdui-m-t-2" style="overflow: visible">
-                <div class="mdui-card-content mdui-container">
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">flag</i>
-                            <label class="mdui-textfield-label">虚拟机名称（必填，创建多个时用英文逗号分隔）</label>
-                            <input class="mdui-textfield-input" id="vm_name" required>
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">bookmark</i>
-                            <label class="mdui-textfield-label">列表备注（选填，留空时沿用虚拟机名称设置）</label>
-                            <input class="mdui-textfield-input" id="vm_remark">
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-4">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">assignment_ind</i>
-                            <label class="mdui-textfield-label">用户名</label>
-                            <input class="mdui-textfield-input" value="root" disabled />
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-4">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">vpn_key</i>
-                            <label class="mdui-textfield-label">密码</label>
-                            <input class="mdui-textfield-input" id="vm_passwd"
-                                value="{$personalise.vm_default_credentials}">
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-4">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">code</i>
-                            <label class="mdui-textfield-label">指定规格（选填）</label>
-                            <input class="mdui-textfield-input" id="specified_size">
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">code</i>
-                            <label class="mdui-textfield-label">bash 脚本（可不填，不需要包含 #!/bin/bash）</label>
-                            <textarea class="mdui-textfield-input" id="vm_script" rows="10"></textarea>
-                        </div>
-                        <p class="mdui-col-md-12 mdui-typo">
-                            * 默认脚本的运行身份是普通用户，部分命令需要加上 <code>sudo</code> 才能成功执行。
-                            如想启用 <code>root</code> 账户登录，请参考 <a href="/user/docs" target="view_window">文档</a> 设置
-                        </p>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-m-t-2">
-                            地区：<select id="vm_location" class="mdui-select" mdui-select>
-                                {volist name="locations" id="location"}
-                                <option value="{$key}">{$location}</option>
-                                {/volist}
-                            </select>
-                        </div>
-                        <div class="mdui-m-t-2">
-                            规格：<select id="vm_size" class="mdui-select" mdui-select>
-                                {volist name="sizes" id="size"}
-                                <option value="{$key}">
-                                    {$key} ({$size})
-                                </option>
-                                {/volist}
-                            </select>
-                        </div>
-                        {if empty($designated_account)}
-                        <div class="mdui-m-t-2">
-                            归属：<select id="vm_account" class="mdui-select" mdui-select>
-                                {volist name="accounts" id="account"}
-                                <option value="{$account->id}" data-proxy-id="{$account->proxy_id}">{$account->email}</option>
-                                {/volist}
-                            </select>
-                        </div>
-                        {else /}
-                        <div>
-                            <p class="mdui-typo">
-                                <span style="color: red">你正在使用指定账户创建模式，该模式下无法选择其他账户</span>。退出模式请 <a
-                                    href="/user/server/aws/create">点击此处</a>
-                            </p>
-                        </div>
-                        <div class="mdui-m-t-2">
-                            归属：
-                            <select id="vm_account" class="mdui-select" mdui-select>
-                                <option value="{$designated_account->id}" data-proxy-id="{$designated_account->proxy_id}">{$designated_account->email}</option>
-                            </select>
-                        </div>
-                        {/if}
-                        <div class="mdui-row">
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-m-t-2">
-                                    镜像：<select id="vm_image" class="mdui-select" mdui-select>
-                                        {volist name="images" id="image"}
-                                        <option value="{$key}">{$key}</option>
-                                        {/volist}
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="mdui-row">
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-m-t-2 ">
-                                    存储：<select id="vm_disk_size" class="mdui-select" mdui-select>
-                                        {foreach $disk_sizes as $disk_size}
-                                        <option value="{$disk_size}">{$disk_size} GB</option>
-                                        {/foreach}
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="mdui-row">
-                            <div class="mdui-col-sm-6 mdui-col-md-3 mdui-m-t-2">
-                                <label class="mdui-checkbox">
-                                    <input id="ipv4_network" value="ap-northeast-1" type="checkbox" disabled="" checked>
-                                    <i class="mdui-checkbox-icon"></i>
-                                    IPv4 网络
-                                </label>
-                            </div>
-                            <div class="mdui-col-sm-6 mdui-col-md-3 mdui-m-t-2">
-                                <label class="mdui-checkbox">
-                                    <input id="ipv6_network" value="ap-northeast-1" type="checkbox">
-                                    <i class="mdui-checkbox-icon"></i>
-                                    IPv6 网络
-                                </label>
-                            </div>
-                        </div>
-                    </div>
+                <p>每次可创建 1 至 10 台。用逗号分隔名称和对应备注，名称仅支持字母、数字和短横线。</p>
+            </section>
+            <section class="box">
+                <h2><span>2</span>镜像与规格</h2>
+                <div class="ec-grid">
+                    <label>系统镜像
+                        <select id="vm_image" name="vm_image">
+                            {volist name="images" id="image"}
+                            <option value="{$key}" {if $key == 'ubuntu-24.04'}selected{/if}>{$key}</option>
+                            {/volist}
+                        </select>
+                    </label>
+                    <label>实例类型
+                        <select id="vm_size" name="vm_size">
+                            {volist name="sizes" id="size"}
+                            <option value="{$key}">{$key} · {$size}</option>
+                            {/volist}
+                            <option value="custom">手动指定规格</option>
+                        </select>
+                    </label>
+                    <label class="ec-wide" hidden>指定规格<input id="specified_size" name="specified_size" placeholder="例如 m6i.large" disabled required></label>
                 </div>
-            </div>
-
-            <div class="mdui-typo">
-                <div class="mdui-panel" mdui-panel>
-                    <div class="mdui-panel-item">
-                        <div class="mdui-panel-item-header">
-                            <div class="mdui-panel-item-title">代理</div>
-                            <i class="mdui-panel-item-arrow mdui-icon material-icons">keyboard_arrow_down</i>
-                        </div>
-                        <div class="mdui-panel-item-body">
-                            <div class="mdui-col-sm-12 mdui-col-md-6">
-                                <div class="mdui-m-t-2">
-                                    代理来源：<select id="proxy_mode" style="height:36px;min-width:320px;border:0;border-bottom:1px solid rgba(0,0,0,.42);background:transparent;outline:none">
-                                        <option value="account" selected>跟随账号绑定代理（默认）</option>
-                                        <option value="none">不使用代理</option>
-                                        <option value="default">使用默认代理池</option>
-                                        {volist name="proxies" id="proxy"}
-                                        <option value="pool:{$proxy.id}" data-protocol="{$proxy.protocol}" data-address="{$proxy.address}" data-port="{$proxy.port}" data-user="{$proxy.username}" data-passwd="{$proxy.password}" data-default="{$proxy.is_default}">
-                                            {$proxy.name} - [{:strtoupper($proxy.protocol)}{if $proxy.source_type == 'api'} API{/if}] {if $proxy.source_type == 'api'}API{else /}{$proxy.address}:{$proxy.port}{/if}{if $proxy.is_default == 1}（默认）{/if}
-                                        </option>
-                                        {/volist}
-                                        <option value="manual">手动填写下方代理</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-switch mdui-m-t-2">
-                                    <label>
-                                        创建时使用以下代理&nbsp;&nbsp;
-                                        <input type="checkbox" id="socks5_switch" />
-                                        <i class="mdui-switch-icon"></i>
-                                    </label>
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-6">
-                                <div class="mdui-m-t-2">
-                                    协议：
-                                    <select id="proxy_protocol" class="mdui-select" mdui-select>
-                                        <option value="socks5">SOCKS5</option>
-                                        <option value="http">HTTP</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-6">
-                                <div class="mdui-textfield">
-                                    <label class="mdui-textfield-label">地址</label>
-                                    <input class="mdui-textfield-input" type="text" id="socks5_address" required />
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-6">
-                                <div class="mdui-textfield">
-                                    <label class="mdui-textfield-label">端口</label>
-                                    <input class="mdui-textfield-input" type="number" id="socks5_port" min="1"
-                                        max="65535" step="1" required />
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-6">
-                                <div class="mdui-textfield">
-                                    <label class="mdui-textfield-label">用户（可选）</label>
-                                    <input class="mdui-textfield-input" type="text" id="socks5_user" />
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-6">
-                                <div class="mdui-textfield">
-                                    <label class="mdui-textfield-label">密码（可选）</label>
-                                    <input class="mdui-textfield-input" type="text" id="socks5_passwd" />
-                                </div>
-                            </div>
-                            <button id="test_socks5"
-                                class="mdui-btn mdui-btn-raised mdui-ripple mdui-color-indigo mdui-m-p-2">测试</button>
-                        </div>
-                    </div>
+                <p id="ec-arch"></p>
+            </section>
+            <section class="box">
+                <h2><span>3</span>系统盘 <small>EBS · gp3</small></h2>
+                <div class="ec-grid ec-trio">
+                    <label>容量（GiB）<input type="number" name="vm_disk_size" id="vm_disk_size" value="32" min="8" max="65536" required></label>
+                    <label>IOPS<input type="number" name="iops" id="iops" value="3000" min="3000" max="80000" required></label>
+                    <label>吞吐量（MiB/s）<input type="number" name="throughput" id="throughput" value="125" min="125" max="2000" required></label>
                 </div>
-            </div>
-
-            <div class="mdui-card mdui-m-t-2">
-                <div class="mdui-card-actions">
-                    <div class="mdui-row-12">
-                        <div class="mdui-col">
-                            <button id="create"
-                                class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-btn-block mdui-color-indigo">
-                                创建虚拟机
-                            </button>
-                        </div>
-                    </div>
+                <div class="ec-checks">
+                    <label><input type="checkbox" name="encrypted" checked> 加密系统盘</label>
+                    <label><input type="checkbox" name="keep_disk"> 实例终止后保留系统盘</label>
                 </div>
-            </div>
-
-            <div class="mdui-container">
-                <div class="mdui-dialog" id="create-ipv6-confirm-dialog">
-                    <div class="mdui-dialog-title">创建确认</div>
-                    <div class="mdui-dialog-content mdui-typo">若创建 IPv6 地址，这些虚拟机将无法更换 IPv4 地址，请按需选择。分配的 IPv6
-                        地址可以在虚拟机详情查看，也可以使用
-                        IPv4 地址链接服务器后，执行 <code>curl ip.sb</code> 获取</div>
-                    <div class="mdui-dialog-actions">
-                        <button class="mdui-btn mdui-ripple" mdui-dialog-confirm>确认</button>
-                    </div>
+                <p>超出 3,000 IOPS、125 MiB/s 的性能配置会额外计费。保留的磁盘将继续计费。</p>
+            </section>
+            <section class="box">
+                <h2><span>4</span>登录与网络</h2>
+                <div class="ec-grid">
+                    <label>登录方式
+                        <select name="auth_mode" id="auth_mode">
+                            <option value="key">已有 EC2 密钥对</option>
+                            <option value="profile">个人资料中的默认密码</option>
+                            <option value="password">设置 root 密码</option>
+                        </select>
+                    </label>
+                    <label>密钥对名称<input id="key_name" name="key_name" maxlength="255" required placeholder="填写所选区域内的密钥对名称"></label>
+                    <label hidden>root 密码<input id="vm_passwd" type="password" autocomplete="new-password" name="vm_passwd" minlength="12" maxlength="128" disabled required></label>
                 </div>
-            </div>
+                <p id="ec-login"></p>
+                <div class="ec-grid">
+                    <label><span id="ec-port">SSH 登录来源 · TCP 22</span>
+                        <input name="management_cidr" id="management_cidr" required placeholder="你的公网 IPv4 或 IPv4 CIDR">
+                    </label>
+                    <label>网络配置
+                        <select id="ipv6_network" name="ipv6_network">
+                            <option value="false">IPv4 · 默认 VPC</option>
+                            <option value="true">双栈 · 本批共用一个新 VPC</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="ec-checks">
+                    <label><input type="checkbox" name="allow_http"> 允许公网 HTTP · 80</label>
+                    <label><input type="checkbox" name="allow_https"> 允许公网 HTTPS · 443</label>
+                </div>
+                <p>管理端口仅允许上述 IPv4 来源。双栈模式下，同批实例共用子网和安全组，选中的 Web 端口同时向 IPv4 和 IPv6 开放。</p>
+            </section>
+            <section class="box">
+                <h2><span>5</span>运维与标签</h2>
+                <div class="ec-checks">
+                    <label><input type="checkbox" name="imdsv2" checked> 强制使用 IMDSv2</label>
+                    <label><input type="checkbox" name="termination_protection"> 终止保护</label>
+                    <label><input type="checkbox" name="detailed_monitoring"> 详细监控（付费）</label>
+                </div>
+                <p>启用终止保护后，需先解除保护才能通过 API 终止实例。请确认镜像和应用支持 IMDSv2。</p>
+                <label>实例标签（可选）<textarea name="tags" rows="2" placeholder="Environment=production&#10;Project=website"></textarea></label>
+                <details id="ec-init">
+                    <summary>首次启动脚本</summary>
+                    <label>以 root 身份执行的 Bash 命令<textarea id="vm_script" name="vm_script" rows="5" placeholder="无需添加脚本头。请勿填写密钥或密码。"></textarea></label>
+                </details>
+                <details>
+                    <summary>创建请求代理</summary>
+                    <label>代理来源
+                        <select id="proxy_mode" name="proxy_mode">
+                            <option value="account">跟随账户绑定</option>
+                            <option value="none">不使用代理</option>
+                            <option value="default">默认代理池</option>
+                            {volist name="proxies" id="proxy"}
+                            <option value="pool:{$proxy.id}">{$proxy.name} · {$proxy.protocol} · #{$proxy.id}</option>
+                            {/volist}
+                            <option value="manual">手动配置</option>
+                        </select>
+                    </label>
+                    <fieldset class="ec-grid" hidden disabled id="ec-manual">
+                        <label>协议<select name="proxy_protocol"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select></label>
+                        <label>地址<input name="socks5_address" pattern=".*\S.*" required></label>
+                        <label>端口<input name="socks5_port" type="number" min="1" max="65535" required></label>
+                        <label>用户名<input name="socks5_user"></label>
+                        <label>密码<input name="socks5_passwd" type="password" autocomplete="new-password"></label>
+                    </fieldset>
+                    <button type="button" class="btnx" id="test_socks5">测试连接</button>
+                    <p id="ec-proxy-status" role="status"></p>
+                </details>
+            </section>
+        </div>
+        <aside class="box">
+            <h2>配置摘要 <small id="ec-count"></small></h2>
+            <dl id="ec-summary"></dl>
+            <p>按需计费。实例、存储、公网 IPv4、监控和流量可能产生费用，实际金额以 AWS 账单为准。</p>
+            <a href="https://calculator.aws/" target="_blank" rel="noopener">打开 AWS 价格计算器 ↗</a>
+            <button type="submit" class="btnx primary" id="create" {if empty($accounts)}disabled{/if}>检查并创建</button>
+            <p role="status" id="ec-progress"></p>
+        </aside>
+    </form>
+    <dialog class="az-dialog" id="ec-confirm">
+        <h2>确认创建并计费</h2>
+        <p id="ec-confirm-text"></p>
+        <div class="actions">
+            <button type="button" class="btnx" id="ec-cancel">返回修改</button>
+            <button type="button" class="btnx primary" id="ec-launch">确认创建</button>
+        </div>
+    </dialog>
 </main>
-</body>
-
-<script>
-    var $ = mdui.$;
-
-    document.addEventListener('DOMContentLoaded', function () {
-        const fields = ['proxy_protocol', 'socks5_port', 'socks5_address', 'socks5_user', 'socks5_passwd'];
-
-        fields.forEach(function (field) {
-            const value = localStorage.getItem(field);
-            if (value !== null) {
-                document.getElementById(field).value = value;
-            }
-        });
-
-        applyProxyMode();
-    });
-
-    $('#proxy_mode').on('change', function () {
-        applyProxyMode();
-    });
-
-    $('#vm_account').on('change', function () {
-        applyProxyMode();
-    });
-
-    $('#socks5_switch').on('change', function () {
-        if ($('#socks5_switch').prop('checked')) {
-            $('#proxy_mode').val('manual');
-        } else if ($('#proxy_mode').val() === 'manual') {
-            $('#proxy_mode').val('account');
-        }
-        applyProxyMode();
-    });
-
-    function getAccountBoundProxyId() {
-        var option = $('#vm_account option:selected');
-        if (option.length === 0) {
-            option = $('#vm_account option').first();
-        }
-        return parseInt(option.attr('data-proxy-id') || '0', 10) || 0;
-    }
-
-    // 把 account（跟随账号绑定）解析为实际代理来源：0=none，-1=default，正数=pool:ID
-    function resolveEffectiveProxyMode(mode) {
-        if (mode !== 'account') {
-            return mode;
-        }
-        var proxyId = getAccountBoundProxyId();
-        if (proxyId === -1) {
-            return 'default';
-        }
-        return proxyId > 0 ? 'pool:' + proxyId : 'none';
-    }
-
-    function getPoolOptionForMode(mode) {
-        mode = resolveEffectiveProxyMode(mode);
-        if (mode === 'default') {
-            var defaultOption = $('#proxy_mode option[data-default="1"]').first();
-            return defaultOption.length > 0 ? defaultOption : $('#proxy_mode option[value^="pool:"]').first();
-        }
-
-        if (mode.indexOf('pool:') === 0) {
-            return $('#proxy_mode option[value="' + mode + '"]').first();
-        }
-
-        return $();
-    }
-
-    function fillProxyFields(option) {
-        $('#proxy_protocol').val(option.attr('data-protocol') || 'socks5');
-        $('#socks5_address').val(option.attr('data-address') || '');
-        $('#socks5_port').val(option.attr('data-port') || '');
-        $('#socks5_user').val(option.attr('data-user') || '');
-        $('#socks5_passwd').val(option.attr('data-passwd') || '');
-    }
-
-    function optionDisplayText(option) {
-        if (!option || option.length === 0) {
-            return '';
-        }
-
-        var element = option[0];
-        if (element && typeof element.textContent === 'string') {
-            return element.textContent.replace(/\s+/g, ' ').trim();
-        }
-
-        if (typeof option.text === 'function') {
-            return String(option.text()).replace(/\s+/g, ' ').trim();
-        }
-
-        return '';
-    }
-
-    function applyProxyMode() {
-        var mode = resolveEffectiveProxyMode($('#proxy_mode').val() || 'none');
-        var manual = mode === 'manual';
-        var poolOption = getPoolOptionForMode(mode);
-
-        $('#socks5_switch').prop('checked', manual);
-
-        if (!manual) {
-            if (poolOption.length > 0) {
-                fillProxyFields(poolOption);
-            } else {
-                $('#proxy_protocol').val('socks5');
-                $('#socks5_address, #socks5_port, #socks5_user, #socks5_passwd').val('');
-            }
-        }
-
-        $('#socks5_address, #socks5_port, #socks5_user, #socks5_passwd').prop('readonly', !manual);
-        $('#proxy_protocol').prop('disabled', !manual);
-    }
-
-    function escapeHtml(text) {
-        return $('<div></div>').text(text || '').html();
-    }
-
-    function currentProxySummary() {
-        var raw = $('#proxy_mode').val() || 'none';
-        var mode = resolveEffectiveProxyMode(raw);
-        var prefix = raw === 'account' ? '跟随账号绑定 - ' : '';
-
-        if (mode === 'none') {
-            return prefix + 'No proxy';
-        }
-
-        if (mode === 'manual') {
-            var address = $('#socks5_address').val();
-            var port = $('#socks5_port').val();
-            var protocol = ($('#proxy_protocol').val() || 'socks5').toUpperCase();
-            return address && port ? 'Manual proxy [' + protocol + ']: ' + address + ':' + port : 'Manual proxy (missing address)';
-        }
-
-        var option = getPoolOptionForMode(mode);
-        if (option.length > 0) {
-            return prefix + (optionDisplayText(option) || 'Selected proxy pool');
-        }
-
-        if (mode.indexOf('pool:') === 0) {
-            return prefix + '绑定代理 #' + mode.replace('pool:', '') + ' 不可用（已禁用或删除）';
-        }
-
-        return mode === 'default' ? prefix + 'Default proxy pool (no available proxy)' : prefix + 'No proxy';
-    }
-
-    function safeProxySummary() {
-        try {
-            return currentProxySummary();
-        } catch (e) {
-            return 'Selected proxy';
-        }
-    }
-
-    function getProgress() {
-        $.ajax({
-            method: 'GET',
-            url: "/user/progress/" + uuid,
-            dataType: "json",
-            success: function (data) {
-                var width = data.schedule + '%';
-                $('.mdui-progress-determinate').css('width', width);
-                $('#hint').replaceWith("<p id=\"hint\">" + data.current + "</p>");
-            }
-        });
-    }
-
-    function guid() {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-            var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
-            return v.toString(16);
-        });
-    }
-
-    $('#test_socks5').on('click', function () {
-        mdui.snackbar({
-            message: '正在测试代理可用性中...',
-            position: 'top',
-            timeout: '500',
-        });
-
-        localStorage.setItem('socks5_port', $('#socks5_port').val());
-        localStorage.setItem('proxy_protocol', $('#proxy_protocol').val());
-        localStorage.setItem('socks5_address', $('#socks5_address').val());
-        localStorage.setItem('socks5_user', $('#socks5_user').val());
-        localStorage.setItem('socks5_passwd', $('#socks5_passwd').val());
-
-        var effectiveMode = resolveEffectiveProxyMode($('#proxy_mode').val() || 'none');
-        $.ajax({
-            method: 'POST',
-            url: "/proxy/test",
-            data: {
-                proxy_mode: effectiveMode,
-                proxy_protocol: $('#proxy_protocol').val(),
-                proxy_id: effectiveMode.indexOf('pool:') === 0 ? effectiveMode.replace('pool:', '') : 0,
-                socks5_port: $('#socks5_port').val(),
-                socks5_address: $('#socks5_address').val(),
-                socks5_user: $('#socks5_user').val(),
-                socks5_passwd: $('#socks5_passwd').val(),
-            },
-            dataType: "json",
-            success: function (data) {
-                mdui.snackbar({
-                    message: data.status ? data.msg : "代理不可用，请检查后重试：" + data.msg,
-                    position: 'top',
-                    timeout: data.status ? 1500 : 2500,
-                });
-            }
-        });
-    });
-
-    $('#create').on('click', function () {
-        var proxySummary = safeProxySummary();
-        var confirmContent = '<div class="mdui-typo"><p>创建过程中请不要离开本页面</p><p><strong>Create proxy: </strong>' + escapeHtml(proxySummary) + '</p></div>';
-        mdui.confirm(confirmContent, '创建确认',
-            function () {
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                var cycle = setInterval(getProgress, 1500);
-                uuid = guid();
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/server/aws",
-                    data: {
-                        vm_name: $('#vm_name').val(),
-                        vm_remark: $('#vm_remark').val(),
-                        vm_passwd: $('#vm_passwd').val(),
-                        specified_size: $('#specified_size').val(),
-                        vm_script: $('#vm_script').val(),
-                        vm_location: $('#vm_location').val(),
-                        vm_size: $('#vm_size').val(),
-                        vm_account: $('#vm_account').val(),
-                        vm_disk_size: $('#vm_disk_size').val(),
-                        vm_image: $('#vm_image').val(),
-                        ipv6_network: $('#ipv6_network').prop('checked'),
-                        proxy_mode: $('#proxy_mode').val(),
-                        proxy_protocol: $('#proxy_protocol').val(),
-                        proxy_id: $('#proxy_mode').val().indexOf('pool:') === 0 ? $('#proxy_mode').val().replace('pool:', '') : 0,
-                        socks5_port: $('#socks5_port').val(),
-                        socks5_user: $('#socks5_user').val(),
-                        socks5_passwd: $('#socks5_passwd').val(),
-                        socks5_address: $('#socks5_address').val(),
-                        socks5_switch: $("#socks5_switch").prop("checked"),
-                        task_uuid: uuid,
-                    },
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        clearInterval(cycle);
-                        mdui.alert(data.content, data.title);
-                        if (data.status == '1') {
-                            setTimeout("window.location = '/user/server/aws'", 1500);
-                        }
-                    },
-                    error: function (data) {
-                        load.close();
-                        clearInterval(cycle);
-                        mdui.alert('<div class="mdui-typo">请在 <code>.env</code> 文件中开启 <code>debug</code> 模式，然后在浏览器控制台查看错误', '创建失败</div>');
-                    },
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消"
-            }
-        );
-    });
-</script>
+<script type="module" src="/static/js/aws-create.js?v=20261215-3"></script>
 {include file="../app/view/user/footer.html" /}
-
-</html>
+</body></html>

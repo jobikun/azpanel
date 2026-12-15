@@ -25,8 +25,9 @@
                     <div class="mdui-col-sm-12 mdui-col-md-6">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">lock</i>
-                            <label class="mdui-textfield-label">登录密码（选填）</label>
-                            <textarea class="mdui-textfield-input" id="az_passwd">{$account.az_passwd}</textarea>
+                            <label class="mdui-textfield-label">登录密码（留空保留）</label>
+                            <input type="password" class="mdui-textfield-input" autocomplete="new-password" id="az_passwd">
+                            <label><input type="checkbox" id="clear-password"> 清除已保存的登录密码</label>
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6">
@@ -57,13 +58,6 @@
                             <textarea class="mdui-textfield-input" disabled>{$account.az_sub_id}</textarea>
                         </div>
                     </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-12">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">vpn_key</i>
-                            <label class="mdui-textfield-label">password</label>
-                            <textarea class="mdui-textfield-input" disabled>{$az_api.password}</textarea>
-                        </div>
-                    </div>
                     <div class="mdui-col-sm-12 mdui-col-md-12 mdui-m-t-2">
                         <label class="az-field"><span class="az-field-label">账户默认代理（所有操作均使用）</span>
                         <select id="proxy_mode" data-current="{$account.proxy_id}"
@@ -78,7 +72,7 @@
                     <div class="mdui-col-sm-12 mdui-col-md-12">
                         <p style="color: #3F51B5; font-size: 18px">操作</p>
                         <button class="mdui-btn mdui-btn-raised mdui-ripple mdui-color-blue-grey"
-                            data-clipboard-text="{$share}">复制API参数</button>
+                            id="copy-config">复制 API 参数（含密钥）</button>
                     </div>
                 </div>
             </div>
@@ -98,12 +92,20 @@
 </body>
 
 <script>
-    let clipboard = new ClipboardJS('.mdui-color-blue-grey')
-    clipboard.on('success', (e) => {
-        mdui.snackbar({
-            message: "复制成功"
-        })
-    });
+    document.getElementById('copy-config').onclick = () => {
+        if (!navigator.clipboard || !window.isSecureContext) return mdui.alert('请使用 HTTPS 访问后复制');
+        if (!confirm('将复制已保存的 API 密钥和登录资料，请勿粘贴到公开位置。确认复制？')) return;
+        const data = fetch('/user/azure/{$account.id}/credentials', {
+            method:'POST', cache:'no-store', headers:{'X-Cloud-Csrf': "{:session('cloud_csrf')}"}
+        }).then(response=>response.json()).then(result=>{
+            if (result.status !== 1) throw Error('无法获取 API 参数');
+            return JSON.stringify(result.data,null,2);
+        });
+        const copy = window.ClipboardItem && navigator.clipboard.write
+            ? navigator.clipboard.write([new ClipboardItem({'text/plain':data.then(t=>new Blob([t],{type:'text/plain'}))})])
+            : data.then(text=>navigator.clipboard.writeText(text));
+        copy.then(()=>mdui.snackbar({message:'已复制'})).catch(()=>mdui.alert('复制未完成，请检查账户资料和浏览器权限'));
+    };
 
     var $ = mdui.$;
 
@@ -125,11 +127,13 @@
         mdui.confirm('确认更新此账户资料么', '更新确认',
             function () {
                 $.ajax({
+                    headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
                     method: 'PUT',
                     url: "/user/azure/{$account.id}",
                     data: {
                         user_mark: $('#user_mark').val(),
                         az_email: $('#az_email').val(),
+                        clear_password: document.getElementById('clear-password').checked ? 1 : 0,
                         az_passwd: $('#az_passwd').val(),
                         proxy_mode: proxyMode,
                         proxy_id: proxyId

@@ -25,8 +25,9 @@
                     <div class="mdui-col-sm-12 mdui-col-md-4">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">lock</i>
-                            <label class="mdui-textfield-label">登录密码（选填）</label>
-                            <textarea class="mdui-textfield-input" id="passwd">{$account.passwd}</textarea>
+                            <label class="mdui-textfield-label">登录密码（留空保留）</label>
+                            <input type="password" class="mdui-textfield-input" autocomplete="new-password" id="passwd">
+                            <label><input type="checkbox" id="clear-password"> 清除已保存的登录密码</label>
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-4">
@@ -39,15 +40,15 @@
                     <div class="mdui-col-sm-12 mdui-col-md-6">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">apps</i>
-                            <label class="mdui-textfield-label">Access Key</label>
-                            <textarea class="mdui-textfield-input" id="ak">{$account.ak}</textarea>
+                            <label class="mdui-textfield-label">新 Access Key（留空保留）</label>
+                            <input type="password" class="mdui-textfield-input" autocomplete="new-password" id="ak">
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">location_city</i>
-                            <label class="mdui-textfield-label">Secret Key</label>
-                            <textarea class="mdui-textfield-input" id="sk">{$account.sk}</textarea>
+                            <label class="mdui-textfield-label">新 Secret Key（留空保留）</label>
+                            <input type="password" class="mdui-textfield-input" autocomplete="new-password" id="sk">
                         </div>
                     </div>
                     <div class="mdui-col-12 mdui-m-t-2">
@@ -90,10 +91,12 @@
         mdui.confirm('确认更新此账户资料么', '更新确认',
             function () {
                 $.ajax({
+                    headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
                     method: 'PUT',
                     url: "/user/aws/{$account.id}",
                     data: {
                         email: $('#email').val(),
+                        clear_password: document.getElementById('clear-password').checked ? 1 : 0,
                         passwd: $('#passwd').val(),
                         mark: $('#mark').val(),
                         ak: $('#ak').val(),

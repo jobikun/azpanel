@@ -9,7 +9,7 @@
             </div>
 
             <div class="mdui-typo">
-                <p>你可以在这里查看创建的分享链接</p>
+                <p>链接包含账户凭据，24 小时内仅可领取一次。请直接粘贴到接收面板导入，勿在浏览器、聊天预览或短链服务中打开。</p>
             </div>
 
             <div class="mdui-table-fluid mdui-m-t-2">
@@ -18,26 +18,27 @@
                         <tr>
                             <th>#</th>
                             <th>操作</th>
-                            <th>分享链接</th>
+                            <th>领取状态</th>
                             <th>账户数量</th>
-                            <th>使用标记</th>
-                            <th>创建时间</th>
+                            <th>到期时间</th>
+                            <th>签发时间</th>
                         </tr>
                     </thead>
                     <tbody>
                         {volist name="records" id="record"}
                         <tr>
                             <td>{$record.id}</td>
-                            <td>
-                                <button
-                                    class="mdui-btn mdui-btn-icon mdui-btn-dense mdui-color-indigo-400 mdui-ripple click-copy"
-                                    data-clipboard-target="#link-{$record.id}">
-                                    <i class="mdui-icon material-icons" style="font-size: 16px;">content_copy</i>
-                                </button>
-                            </td>
-                            <td id="link-{$record.id}">https://{$_SERVER['HTTP_HOST']}/share?token={$record.token}</td>
+                            {if $record.is_use == 1}
+                            <td>—</td><td>已领取</td>
+                            {elseif $record.created_at + $share_ttl <= time() /}
+                            <td><button type="button" class="mdui-btn mdui-btn-dense mdui-color-indigo mdui-ripple" data-renew-id="{$record.id}">重新签发</button></td>
+                            <td>已过期</td>
+                            {else /}
+                            <td><button type="button" class="mdui-btn mdui-btn-dense mdui-color-indigo mdui-ripple" data-share-id="{$record.id}">复制链接</button></td>
+                            <td>待领取</td>
+                            {/if}
                             <td>{$record.count}</td>
-                            <td>{$record.is_use === 0 ? '未使用' : '已使用'}</td>
+                            <td>{:date('Y-m-d H:i:s', $record.created_at + $share_ttl)}</td>
                             <td>{:date('Y-m-d H:i:s', $record.created_at)}</td>
                         </tr>
                         {/volist}
@@ -52,17 +53,7 @@
     </br />
 </div>
 
-<script>
-    let clipboard = new ClipboardJS('.click-copy')
-    clipboard.on('success', (e) => {
-        mdui.snackbar({
-            message: "复制成功"
-        })
-    });
-
-    $("td:contains('未使用')").css("color", "green");
-    $("td:contains('已使用')").css("color", "red");
-</script>
+<script src="/static/js/share-links.js?v=20261216"></script>
 
 </body>
 {include file="../app/view/user/footer.html" /}

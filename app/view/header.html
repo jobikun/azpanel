@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="format-detection" content="telephone=no">
+    <title>[title] · {:htmlspecialchars(think\\facade\\Env::get('app.APP_NAME') ?: 'AZPanel')}</title>
+    <link rel="icon" href="/static/img/azpanel.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/css/mdui.min.css">
+    <link rel="stylesheet" href="/static/css/bootstrap.css">
+    <link rel="stylesheet" href="/static/css/azpanel-modern.css?v=20261215-2">
+    <link rel="stylesheet" href="/static/css/console.css?v=20261215-2">
+    <script src="/static/js/mdui.min.js"></script>
+    <script src="/static/js/clipboard.min.js"></script>
+    <script src="/static/js/jquery-3.6.0.js"></script>
+    <meta name="cloud-csrf" content="{:session('cloud_csrf')}">
+    <script src="/static/js/console-requests.js?v=20261216"></script>
+    <script defer src="/static/js/console.js?v=20261215"></script>
+    <script defer src="/static/js/azpanel-cloud.js?v=20261215"></script>
+</head>
+<body class="az-shell mdui-theme-primary-indigo mdui-theme-accent-blue" data-console="[mode]" data-admin="{:intval(session('is_admin'))}">
+<aside class="side" id="side">
+    <a class="brand" href="/[mode]"><img src="/static/img/azpanel.svg" alt="" width="32" height="32">{:htmlspecialchars(think\\facade\\Env::get('app.APP_NAME') ?: 'AZPanel')}</a>
+    <nav aria-label="主导航" id="navigation"></nav>
+    <div class="side-foot">
+        <a href="/user/license"><svg class="ico"><use href="/static/img/icons.svg#layers"/></svg>版本 {:explode(' ', app\\model\\Config::obtain('version'))[0]}</a>
+        <a href="https://github.com/azpanel/azpanel" target="_blank" rel="noopener">GitHub <svg class="ico"><use href="/static/img/icons.svg#arrow-up-right"/></svg></a>
+    </div>
+</aside>
+<button class="veil" aria-label="关闭导航" tabindex="-1"></button>
+<header class="topbar">
+    <button type="button" class="ic-btn" id="toggle-nav" aria-label="切换侧边栏" aria-controls="side"><svg class="ico"><use href="/static/img/icons.svg#panel-left"/></svg></button>
+    <div class="crumb"><a href="/[mode]">控制台</a><svg class="ico"><use href="/static/img/icons.svg#chevron-right"/></svg><span id="crumb">[title]</span></div>
+    <div class="spacer"></div>
+    <button class="command" type="button" id="search-page" aria-label="搜索功能"><svg class="ico"><use href="/static/img/icons.svg#search"/></svg><span>搜索功能</span><kbd>⌘ K</kbd></button>
+    <a class="ic-btn" href="/user/docs" title="使用文档" aria-label="使用文档"><svg class="ico"><use href="/static/img/icons.svg#circle-help"/></svg></a>
+    <a class="ic-btn" href="/user#news" title="站点公告" aria-label="站点公告"><svg class="ico"><use href="/static/img/icons.svg#bell"/></svg></a>
+    <details class="profile-menu">
+        <summary><span class="avatar">{:htmlspecialchars(strtoupper(substr(session('user_email') ?: 'U',0,1)))}</span><span>{:htmlspecialchars(explode('@',session('user_email') ?: '我的账户')[0])}</span><svg class="ico"><use href="/static/img/icons.svg#chevron-down"/></svg></summary>
+        <div class="pop box">
+            <a href="/user/profile">个人资料</a><a href="/user/login">登录记录</a>
+            {if session('is_admin') == 1}<a href="/admin">管理后台</a>{/if}
+            <button type="button" id="logout">退出登录</button>
+        </div>
+    </details>
+</header>
+<dialog class="az-dialog" id="finder"><div class="finder-input"><svg class="ico"><use href="/static/img/icons.svg#search"/></svg><input type="search" placeholder="搜索云平台、资源或功能" aria-label="搜索功能"><button class="ic-btn" aria-label="关闭"><svg class="ico"><use href="/static/img/icons.svg#x"/></svg></button></div><div class="finder-list"></div></dialog>

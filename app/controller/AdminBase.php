@@ -2,17 +2,15 @@
 
 namespace app\controller;
 
-use app\BaseController;
+use think\exception\HttpResponseException;
 
-class AdminBase extends BaseController
+class AdminBase extends UserBase
 {
     public function initialize()
     {
+        parent::initialize();
         if ((int) session('is_admin') !== 1) {
-            if ((int) session('is_login') !== 1) {
-                return redirect('/login')->send();
-            }
-            return redirect('/user')->send();
+            throw new HttpResponseException(redirect('/user'));
         }
     }
 }

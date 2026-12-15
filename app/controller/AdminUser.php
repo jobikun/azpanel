@@ -32,6 +32,13 @@ class AdminUser extends AdminBase
     public function update($id)
     {
         $user = User::find($id);
+        if (!$user) {
+            return json(Tools::msg('0', '操作失败', '用户不存在'), 404);
+        }
+        if ((int) $id === (int) session('user_id')
+            && ((int) input('status/d') !== 1 || (int) input('admin/d') !== 1)) {
+            return json(Tools::msg('0', '修改失败', '不能停用自己或移除自己的管理员权限'));
+        }
         $user->remark = input('remark/s') === '' ? null : input('remark/s');
         $user->email = input('email');
         $user->is_admin = input('admin');
@@ -49,6 +56,9 @@ class AdminUser extends AdminBase
     public function edit($id)
     {
         $user = User::find($id);
+        if (!$user) {
+            return response('用户不存在', 404);
+        }
 
         View::assign('user', $user);
         return View::fetch('../app/view/admin/user/edit.html');
@@ -95,6 +105,9 @@ class AdminUser extends AdminBase
         }
 
         $user = User::find($id);
+        if (!$user) {
+            return json(Tools::msg('0', '操作失败', '用户不存在'), 404);
+        }
         $user->remark = $remark;
         $user->updated_at = time();
         $user->save();
@@ -104,15 +117,52 @@ class AdminUser extends AdminBase
 
     public function delete($id)
     {
+        $id = (int) $id;
         if ($id === (int) session('user_id')) {
             return json(Tools::msg('0', '删除失败', '不能删除当前登录账户'));
         }
 
-        User::destroy($id);
-        Azure::where('user_id', $id)->delete();
-        AzureServer::where('user_id', $id)->delete();
+        try {
+            $removed = Db::transaction(static function () use ($id) {
+                $user = User::where('id', $id)->lock(true)->find();
+                if (!$user) {
+                    return false;
+                }
 
-        return json(Tools::msg('1', '删除结果', '已删除此用户'));
+                $aws = Db::table('aws')->where('user_id', $id)->column('id');
+                if ($aws) {
+                    Db::table('aws_server')->whereIn('account_id', $aws)->delete();
+                }
+                $vmIds = array_filter(Db::table('azure_server')->where('user_id', $id)->column('vm_id'));
+                if ($vmIds) {
+                    // Traffic is keyed by VM UUID. A second local user may still own the same VM.
+                    $shared = Db::table('azure_server')->where('user_id', '<>', $id)
+                        ->whereIn('vm_id', $vmIds)->column('vm_id');
+                    $orphaned = array_values(array_diff($vmIds, $shared));
+                    if ($orphaned) {
+                        Db::table('azure_server_traffic')->whereIn('uuid', $orphaned)->delete();
+                    }
+                }
+                foreach (['share', 'auto_refresh', 'traffic_control_task', 'traffic_control_log',
+                    'traffic_control_rule', 'azure_server_resize', 'azure_server', 'azure_recycle',
+                    'azure', 'aws', 'linode', 'digital_ocean_account', 'gcp_account', 'alibaba_account',
+                    'user_proxy', 'ssh_key', 'task'] as $table) {
+                    Db::table($table)->where('user_id', $id)->delete();
+                }
+                Db::table('verify')->where('email', $user->email)->delete();
+                Db::table('login_log')->where('email', $user->email)->delete();
+                if (Db::table('user')->where('id', $id)->delete() !== 1) {
+                    throw new \RuntimeException('用户状态已改变');
+                }
+                return true;
+            });
+        } catch (\Throwable $error) {
+            return json(Tools::msg('0', '删除失败', '本地数据清理未完成，已回滚。请检查数据库迁移和权限'));
+        }
+
+        return $removed
+            ? json(Tools::msg('1', '删除成功', '本地用户和关联数据已删除，云端资源及计费仍保留'))
+            : json(Tools::msg('0', '删除失败', '用户不存在'), 404);
     }
 
     public function userAssets($id)

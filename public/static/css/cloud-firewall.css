@@ -1,0 +1,105 @@
+.fw-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    container: firewall / inline-size;
+}
+.fw-heading, .fw-heading h2, .fw-tools, .fw-policy {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.fw-editor h1 { font-size: 25px; font-weight: 650; }
+.fw-heading > span, .fw-info p, .fw-empty { color: var(--muted); overflow-wrap: anywhere; }
+.fw-info { display: flex; align-items: center; gap: 24px; padding: 20px; }
+.fw-info p { font-size: 13px; line-height: 1.8; }
+.fw-info label { flex: 0 0 32%; }
+.fw-editor label:not(.fw-policy) {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: #4b5d79;
+}
+.fw-editor :is(input, select) {
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+    padding: 0 10px;
+    font-size: 14px;
+    font-weight: 400;
+    color: var(--ink);
+    background: white;
+    border: 1px solid #dbe1eb;
+    border-radius: 8px;
+}
+.fw-editor input:read-only { background: #f6f8fb; }
+.fw-editor :is(input, select):focus { border-color: var(--blue); outline: 3px solid #2563eb17; }
+.fw-editor input::placeholder { color: #8a9aaf; font-size: 13px; }
+.fw-section > .fw-heading { padding: 15px 20px; border-bottom: 1px solid var(--line); }
+.fw-section h2 { margin-right: auto; font-size: 16px; font-weight: 600; gap: 9px; }
+.fw-section h2 > .ico { color: var(--blue); }
+.fw-section[data-direction=inbound] h2 > .ico { transform: rotate(135deg); }
+.fw-section[data-direction=outbound] h2 > .ico { transform: rotate(-45deg); }
+.fw-count {
+    min-width: 22px;
+    text-align: center;
+    font-size: 12px;
+    color: #43669c;
+    background: #eef4fc;
+    border-radius: 6px;
+    padding: 2px 5px;
+}
+.fw-policy { gap: 8px; color: var(--muted); font-size: 13px; }
+.fw-policy select { width: 85px; }
+.cloud-panel .fw-empty { padding: 26px 20px; text-align: center; }
+.fw-rows:not(:empty) + .fw-empty { display: none; }
+.fw-rule { padding: 16px 20px; }
+.fw-rule + .fw-rule { border-top: 1px solid var(--line); }
+.fw-rule strong { margin-right: auto; }
+.fw-fields, .fw-extra { display: grid; align-items: end; gap: 12px; }
+.fw-fields { grid-template-columns: 1fr 1.65fr 1.75fr 1.75fr 1fr auto; }
+.fw-do .fw-fields { grid-template-columns: 1fr 1.6fr 2.4fr 1fr auto; }
+.fw-extra { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 10px; }
+.fw-editor details { margin-top: 10px; }
+.fw-editor summary { cursor: pointer; width: fit-content; font-size: 13px; color: var(--blue); }
+.fw-tools { gap: 2px; padding: 3px 0; flex-wrap: nowrap; }
+.fw-tools button {
+    display: grid;
+    place-items: center;
+    border: 0;
+    width: 30px;
+    height: 32px;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    padding: 0;
+}
+.fw-tools .ico { width: 16px; height: 16px; }
+.fw-tools [data-move=up] { transform: rotate(180deg); }
+.fw-rule:first-child [data-move=up], .fw-rule:last-child [data-move=down] { visibility: hidden; }
+.fw-tools button:hover { color: var(--blue); background: #edf4ff; }
+.fw-tools [data-move=remove]:hover { color: #d72b48; background: #fff0f2; }
+.fw-error { color: #b42338; }
+.fw-error:empty { display: none; }
+.fw-submit { justify-content: flex-end; }
+.fw-editor[inert] { opacity: .7; }
+
+@container firewall (max-width: 860px) {
+    .fw-info { align-items: stretch; flex-direction: column; gap: 12px; }
+    .fw-editor .fw-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fw-tools { justify-content: flex-end; }
+    .fw-section h2 { flex: 1 1 auto; }
+}
+
+@container firewall (max-width: 520px) {
+    .fw-heading { gap: 8px; }
+    .fw-info, .fw-rule, .fw-section > .fw-heading { padding: 14px; }
+    .fw-policy { order: 1; width: 100%; }
+    .fw-editor .fw-fields label:nth-child(3), .fw-linode .fw-fields label:nth-child(4) { grid-column: 1 / -1; }
+    .fw-extra { grid-template-columns: minmax(0, 1fr); }
+    .fw-editor :is(input, select) { font-size: 16px; }
+    .fw-editor .fw-tools { grid-column: 2; grid-row: auto; }
+}

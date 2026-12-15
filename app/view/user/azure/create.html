@@ -26,7 +26,7 @@
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">lock</i>
                             <label class="mdui-textfield-label">登录密码（选填）</label>
-                            <textarea class="mdui-textfield-input" id="az_passwd"></textarea>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="az_passwd">
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-4">
@@ -57,7 +57,7 @@
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">vpn_key</i>
                             <label class="mdui-textfield-label">password（若使用自动识别可不填）</label>
-                            <textarea class="mdui-textfield-input" id="az_secret"></textarea>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="az_secret">
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6">
@@ -68,7 +68,7 @@
                         </div>
                     </div>
                     <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
+                        <div class="mdui-textfield">
                             <i class="mdui-icon material-icons">subscriptions</i>
                             <label class="mdui-textfield-label">subscription</label>
                             <textarea class="mdui-textfield-input" disabled>此项将自动获取</textarea>
@@ -109,8 +109,8 @@
                     <div class="mdui-col-sm-12 mdui-col-md-12">
                         <div class="mdui-textfield mdui-textfield-floating-label">
                             <i class="mdui-icon material-icons">link</i>
-                            <label class="mdui-textfield-label">通过分享链接添加</label>
-                            <textarea class="mdui-textfield-input" id="share_link"></textarea>
+                            <label class="mdui-textfield-label">导入分享链接（仅领取一次，公网 HTTPS，非标准端口须预先配置）</label>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="share_link">
                         </div>
                     </div>
                     </div>

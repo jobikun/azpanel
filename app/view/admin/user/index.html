@@ -88,7 +88,7 @@
 <script>
     function remove(that) {
         let id = $(that).data('id');
-        mdui.confirm('确认删除此用户么？', '删除确认',
+        mdui.confirm('将永久删除该用户的本地账户、凭据、分享、任务、日志和代理配置。云端资源仍会计费。请先核对备份和云端账单。', '删除确认',
             function () {
                 $.ajax({
                     method: 'DELETE',

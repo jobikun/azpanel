@@ -3,27 +3,38 @@ declare(strict_types=1);
 
 namespace app\model;
 
+use app\controller\AwsList;
 use think\Model;
 
 class Aws extends Model
 {
-    protected $json = ['quota'];
-    protected $jsonAssoc = true;
-
-    public function judgmentState()
+    public function regionQuotas(): array
     {
-        $quota = json_decode($this->quota, true);
-        return $quota['ap-northeast-1'] === 'null' ? 'Disabled' : 'Enabled';
+        $value = $this->quota;
+        // Old imports may have encoded the JSON column twice.
+        for ($i = 0; is_string($value) && $i < 2; $i++) {
+            $value = json_decode($value, true);
+        }
+        return is_array($value) ? array_intersect_key($value, AwsList::instanceRegion()) : [];
     }
 
-    public function getQuotaText()
+    public static function quotaAvailable(array $quota): bool
     {
-        $regions = \app\controller\AwsList::instanceRegion();
-        $text = '';
-        $quota = json_decode($this->quota, true);
-        foreach ($quota as $key => $value) {
-            $text .= $regions[$key] . ($value !== 'null' ? ": {$value}V " : 'null ');
+        return (bool) array_filter($quota, 'is_numeric');
+    }
+
+    public function judgmentState(): string
+    {
+        return (int) $this->disable === 1 ? 'Disabled' : 'Enabled';
+    }
+
+    public function getQuotaText(): string
+    {
+        $regions = AwsList::instanceRegion();
+        $text = [];
+        foreach ($this->regionQuotas() as $key => $value) {
+            $text[] = $regions[$key] . (is_numeric($value) ? " {$value} vCPU" : ' 未获取');
         }
-        return $text;
+        return $text ? implode(' · ', $text) : '暂无配额数据';
     }
 }

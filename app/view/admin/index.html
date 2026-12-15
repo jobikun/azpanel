@@ -1,60 +1,83 @@
-{include file="../app/view/admin/header.html" title="管理中心" /}
-
-<main class="az-main">
-    <div class="az-page-head">
-        <div>
-            <h1 class="az-page-title">管理中心</h1>
-            <p class="az-page-subtitle">查看系统环境、站点设置和运营日志。</p>
+{include file="../app/view/admin/header.html" title="管理概览" /}
+<link href="/static/css/admin-dashboard.css?v=20261215" rel="stylesheet">
+<main class="az-main admin-home">
+    <div class="page-line">
+        <h1>管理概览</h1>
+        <div class="actions">
+            <a class="btnx" href="/admin/setting"><svg class="ico"><use href="/static/img/icons.svg#settings"/></svg>站点设置</a>
+            <a class="btnx primary" href="/admin/user/create"><svg class="ico"><use href="/static/img/icons.svg#plus"/></svg>添加用户</a>
         </div>
     </div>
-
-    <div class="mdui-table-fluid-fixed az-section">
-        <table class="mdui-table">
-            <thead>
-                <tr>
-                    <th>项</th>
-                    <th>值</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td>系统类型</td>
-                    <td>{$info.server_os}</td>
-                </tr>
-                <tr>
-                    <td>IPv4地址</td>
-                    <td>{$info.server_ip}</td>
-                </tr>
-                <tr>
-                    <td>PHP版本</td>
-                    <td>{$info.php_version}</td>
-                </tr>
-                <tr>
-                    <td>内存限制</td>
-                    <td>{$info.memory_limit}</td>
-                </tr>
-                <tr>
-                    <td>框架版本</td>
-                    <td>{$info.think_version}</td>
-                </tr>
-                <tr>
-                    <td>运行模式</td>
-                    <td>{$info.php_sapi_name}</td>
-                </tr>
-                <tr>
-                    <td>SQL版本</td>
-                    <td>{$info.db_version}</td>
-                </tr>
-                <tr>
-                    <td>系统时区</td>
-                    <td>{$info.timezone}</td>
-                </tr>
-            </tbody>
-        </table>
+    <section class="admin-metrics" aria-label="全站统计">
+        <a class="box" href="/admin/user">
+            <span><svg class="ico"><use href="/static/img/icons.svg#users"/></svg>注册用户</span>
+            <strong>{$users.total}</strong>
+            <small>今日新增 {$users.registered} 人</small>
+        </a>
+        <a class="box" href="#platforms">
+            <span><svg class="ico"><use href="/static/img/icons.svg#cloud"/></svg>云账户总数</span>
+            <strong>{:array_sum($clouds)}</strong>
+            <small>已接入 {:count(array_filter($clouds))} 个平台</small>
+        </a>
+        <a class="box" href="/admin/log/login">
+            <span><svg class="ico"><use href="/static/img/icons.svg#shield-check"/></svg>今日登录</span>
+            <strong>{$today.total}</strong>
+            <small>成功 {$today.success} 次 · 失败 {$today.failed} 次</small>
+        </a>
+        <a class="box" href="/admin/log/task">
+            <span><svg class="ico"><use href="/static/img/icons.svg#list-checks"/></svg>今日任务</span>
+            <strong>{$tasks.total}</strong>
+            <small>已完成 {$tasks.completed} 项</small>
+        </a>
+    </section>
+    <div class="admin-grid">
+        <section class="box">
+            <div class="box-title">
+                <h2>登录趋势</h2><span class="count">近 7 天</span>
+                <a href="/admin/log/login">登录日志 <svg class="ico"><use href="/static/img/icons.svg#chevron-right"/></svg></a>
+            </div>
+            <div class="admin-legend"><span>成功 {:array_sum(array_column($logins,'success'))} 次</span><span>失败 {:array_sum(array_column($logins,'failed'))} 次</span></div>
+            <div class="admin-chart">
+                {volist name="logins" id="day"}
+                <div class="admin-day" tabindex="0" aria-label="{$day.date} 登录成功 {$day.success} 次，失败 {$day.failed} 次">
+                    <div class="admin-bar" style="height:{:round(100 * $day.total / $peak, 2)}%">
+                        <span>{$day.total}</span>
+                        <div style="height:{:round(100 * $day.failed / max(1,$day.total), 2)}%"></div>
+                    </div>
+                    <time>{$day.date}</time>
+                    <div class="admin-tooltip">{$day.date}<br>成功 {$day.success} 次<br>失败 {$day.failed} 次</div>
+                </div>
+                {/volist}
+            </div>
+        </section>
+        <section class="box" id="platforms">
+            <div class="box-title"><h2>云账户分布</h2><span class="count">全站</span></div>
+            {volist name="clouds" id="number"}
+            <div class="admin-provider" data-provider="{$key}">
+                <img class="cloud-logo" src="/static/img/{$key}.svg" alt=""><strong>{$key}</strong>
+                <div><span style="width:{:round(100 * $number / max(1,array_sum($clouds)), 2)}%"></span></div>
+                <b>{$number}</b>
+            </div>
+            {/volist}
+        </section>
+        <section class="box">
+            <div class="box-title"><h2>系统环境</h2><svg class="ico"><use href="/static/img/icons.svg#server"/></svg></div>
+            <dl class="admin-system">
+                {volist name="system" id="value"}
+                <div><dt>{$key}</dt><dd>{$value}</dd></div>
+                {/volist}
+            </dl>
+        </section>
+        <section class="box shortcuts">
+            <h2>快捷操作</h2>
+            <div>
+                <a href="/admin/ann/create"><span><svg class="ico"><use href="/static/img/icons.svg#megaphone"/></svg></span>发布公告</a>
+                <a href="/admin/user/report"><span><svg class="ico"><use href="/static/img/icons.svg#chart-area"/></svg></span>站点报告</a>
+                <a href="/admin/setting/email"><span><svg class="ico"><use href="/static/img/icons.svg#mail"/></svg></span>邮件设置</a>
+                <a href="/admin/log/traffic"><span><svg class="ico"><use href="/static/img/icons.svg#activity"/></svg></span>流量日志</a>
+            </div>
+        </section>
     </div>
 </main>
-
-</body>
 {include file="../app/view/admin/footer.html" /}
-
-</html>
+</body></html>

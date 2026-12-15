@@ -18,9 +18,9 @@ class CustomWebsiteItem extends Seeder
             [
                 'id' => null,
                 'item' => 'custom_text',
-                'value' => '<a href="https://github.com/azpanel/azpanel">staff</a>',
+                'value' => '<a href="https://github.com/azpanel/azpanel">AZPanel</a>',
                 'class' => 'custom',
-                'default_value' => '<a href="https://github.com/azpanel/azpanel">staff</a>',
+                'default_value' => '<a href="https://github.com/azpanel/azpanel">AZPanel</a>',
                 'type' => 'string',
             ],
             [

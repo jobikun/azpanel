@@ -11,6 +11,10 @@ use app\model\AzureServer;
 use app\model\AlibabaAccount;
 use app\model\Config;
 use app\service\AlibabaHttpDnsZone;
+use app\service\AwsPanelException;
+use app\service\Ec2Address;
+use app\service\Ec2Ipv6;
+use app\service\Ec2Management;
 use think\helper\Str;
 
 class InternalCloudflareDns extends BaseController
@@ -116,7 +120,9 @@ class InternalCloudflareDns extends BaseController
             $code = $e instanceof \InvalidArgumentException ? 400 : 500;
             return json([
                 'status' => 'failed',
-                'message' => $e->getMessage(),
+                'message' => ($provider ?? '') === 'aws'
+                    ? AwsPanelException::message($e, 'AWS request failed. Verify the instance and addresses before retrying.')
+                    : $e->getMessage(),
             ], $code);
         }
     }
@@ -220,6 +226,9 @@ class InternalCloudflareDns extends BaseController
         $requested_account = (int) ($payload['account_id'] ?? 0);
         $requested_region = trim((string) ($payload['region'] ?? $payload['location'] ?? ''));
         $accounts = Aws::where('disable', 0)->order('id', 'desc')->select();
+        if ($requested_region !== '' && !isset(AwsList::instanceRegion()[$requested_region])) {
+            return 0;
+        }
         $regions = $requested_region !== '' ? [$requested_region => $requested_region] : AwsList::instanceRegion();
         $synced = 0;
 
@@ -236,15 +245,8 @@ class InternalCloudflareDns extends BaseController
             foreach ($regions as $region => $_label) {
                 try {
                     $client = AwsApi::createAWSClient($region, $account->ak, $account->sk, $proxy_url !== null && $proxy_url !== '', 'ec2', $proxy_url);
-                    $result = $client->describeInstances();
+                    $result = Ec2Management::inventory($client);
                 } catch (\Throwable $e) {
-                    continue;
-                }
-
-                if (is_object($result) && method_exists($result, 'toArray')) {
-                    $result = $result->toArray();
-                }
-                if (!is_array($result)) {
                     continue;
                 }
 
@@ -425,40 +427,72 @@ class InternalCloudflareDns extends BaseController
         return $cached;
     }
 
-    private static function cacheChangedAwsInstance(int $account_id, string $region, array $instance, string $ip_version, string $new_ip): void
+    private static function ownsAwsAccount(int $userId, int $accountId, string $region): bool
     {
-        $region = trim($region);
-        $new_ip = trim($new_ip);
-        $instance_id = trim((string) ($instance['InstanceId'] ?? ''));
-        if ($account_id <= 0 || $region === '' || $instance_id === '' || $new_ip === '') {
-            return;
+        try {
+            return $userId > 0 && $accountId > 0 && isset(AwsList::instanceRegion()[$region])
+                && Aws::where('user_id', $userId)->where('disable', 0)->find($accountId) !== null;
+        } catch (\Throwable $e) {
+            return false;
         }
+    }
 
-        $name = self::awsInstanceName($instance, $instance_id);
-        $state = (string) ($instance['State']['Name'] ?? 'running');
-        $item = [
-            'name' => $ip_version === 'ipv6' ? $name . ' IPv6' : $name,
-            'resource_id' => $instance_id,
-            'account_id' => (string) $account_id,
+    public static function cacheChangedAwsIpv4(int $userId, int $account_id, string $region, array $instance, string $new_ip): bool
+    {
+        $id = (string) ($instance['InstanceId'] ?? '');
+        if ($id === '' || !filter_var($new_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            || !self::ownsAwsAccount($userId, $account_id, $region)) {
+            return false;
+        }
+        return self::persistAwsResource([
+            'key' => 'aws|' . $account_id . '|' . $region . '|' . $id . '|ipv4',
+            'name' => self::awsInstanceName($instance, $id),
+            'resource_id' => $id,
+            'account_id' => $account_id,
             'region' => $region,
-            'ip_version' => $ip_version,
+            'ip_version' => 'ipv4',
             'current_ip' => $new_ip,
-            'status' => $state,
+            'status' => (string) ($instance['State']['Name'] ?? 'running'),
             'instance_type' => (string) ($instance['InstanceType'] ?? ''),
-        ];
+        ]);
+    }
 
-        if ($ip_version === 'ipv6') {
-            $remark = self::cachedAwsRemark($account_id, $region, $instance_id, 'ipv6');
-            self::deleteCachedAwsResources($account_id, $region, $instance_id, 'ipv6');
-            $item['key'] = 'aws|' . $account_id . '|' . $region . '|' . $instance_id . '|ipv6|' . $new_ip;
-            if ($remark !== '') {
-                $item['remark'] = $remark;
+    /** A single-instance refresh must never prune another instance, region, account or IP family. */
+    public static function cacheVerifiedAwsIpv6(int $userId, int $accountId, string $region, array $instance): bool
+    {
+        try {
+            $id = Ec2Management::id($instance['InstanceId'] ?? null);
+            $ips = self::awsInstanceIpv6Addresses($instance);
+            if (!$ips || !self::ownsAwsAccount($userId, $accountId, $region)) {
+                return false;
             }
-        } else {
-            $item['key'] = 'aws|' . $account_id . '|' . $region . '|' . $instance_id . '|ipv4';
+            $remark = self::cachedAwsRemark($accountId, $region, $id, 'ipv6');
+            if ($remark === '') {
+                $remark = self::cachedAwsRemark($accountId, $region, $id, 'ipv4');
+            }
+            foreach ($ips as $ip) {
+                if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) || !self::persistAwsResource([
+                    'key' => 'aws|' . $accountId . '|' . $region . '|' . $id . '|ipv6|' . $ip,
+                    'resource_id' => $id,
+                    'account_id' => $accountId,
+                    'region' => $region,
+                    'ip_version' => 'ipv6',
+                    'name' => self::awsInstanceName($instance, $id) . ' IPv6',
+                    'current_ip' => $ip,
+                    'status' => (string) ($instance['State']['Name'] ?? 'running'),
+                    'instance_type' => (string) ($instance['InstanceType'] ?? ''),
+                    'remark' => $remark,
+                ])) {
+                    return false;
+                }
+            }
+            AwsServer::where('account_id', $accountId)->where('region', $region)
+                ->where('instance_id', $id)->where('ip_version', 'ipv6')
+                ->whereNotIn('current_ip', $ips)->delete();
+            return true;
+        } catch (\Throwable $e) {
+            return false;
         }
-
-        self::persistAwsResource($item);
     }
 
     private static function cachedAwsRemark(int $account_id, string $region, string $instance_id, string $ip_version): string
@@ -476,27 +510,15 @@ class InternalCloudflareDns extends BaseController
         }
     }
 
-    private static function deleteCachedAwsResources(int $account_id, string $region, string $instance_id, string $ip_version): void
-    {
-        try {
-            AwsServer::where('account_id', $account_id)
-                ->where('region', $region)
-                ->where('instance_id', $instance_id)
-                ->where('ip_version', $ip_version)
-                ->delete();
-        } catch (\Throwable $e) {
-        }
-    }
-
-    private static function persistAwsResource(array $item): void
+    private static function persistAwsResource(array $item): bool
     {
         try {
             $resource_key = (string) ($item['key'] ?? '');
             if ($resource_key === '') {
-                return;
+                return false;
             }
             $now = time();
-            $server = AwsServer::where('resource_key', $resource_key)->find();
+            $server = AwsServer::where('account_id', (int) $item['account_id'])->where('resource_key', $resource_key)->find();
             if ($server === null) {
                 $server = new AwsServer();
                 $server->resource_key = $resource_key;
@@ -516,9 +538,10 @@ class InternalCloudflareDns extends BaseController
             }
             $server->last_seen_at = $now;
             $server->updated_at = $now;
-            $server->save();
+            return $server->save();
         } catch (\Throwable $e) {
             // The endpoint must still work before the aws_server migration is applied.
+            return false;
         }
     }
 
@@ -757,15 +780,6 @@ class InternalCloudflareDns extends BaseController
         );
 
         $security_group_id = $network_details['properties']['networkSecurityGroup']['id'] ?? '';
-        if ($security_group_id === '') {
-            $security_group_id = AzureApi::createNetworkSecurityGroups(
-                $client,
-                $account,
-                $resource_group,
-                $server->location,
-                $server->name . '_security'
-            );
-        }
 
         $new_ip_id = AzureApi::createAzurePublicNetworkIpv4(
             $client,
@@ -826,14 +840,15 @@ class InternalCloudflareDns extends BaseController
         if ($account_id <= 0) {
             throw new \InvalidArgumentException('AWS account_id is required.');
         }
-        if ($region === '') {
+        if (!isset(AwsList::instanceRegion()[$region])) {
             throw new \InvalidArgumentException('AWS region is required.');
         }
         if ($instance_id === '') {
             throw new \InvalidArgumentException('AWS resource_id(instance_id) is required.');
         }
 
-        $account = Aws::find($account_id);
+        Ec2Management::id($instance_id);
+        $account = Aws::where('disable', 0)->find($account_id);
         if ($account === null) {
             throw new \RuntimeException('AWS account not found: ' . $account_id);
         }
@@ -847,14 +862,25 @@ class InternalCloudflareDns extends BaseController
             if ($ip_version !== 'ipv4') {
                 throw new \InvalidArgumentException('stop_start method only changes the auto-assigned IPv4 address.');
             }
-            return $this->changeAwsViaStopStart($client, $account_id, $region, $instance_id);
+            return $this->changeAwsViaStopStart($client, (int) $account->user_id, $account_id, $region, $instance_id);
         }
 
         if ($ip_version === 'ipv6') {
-            return $this->changeAwsIpv6($client, $account_id, $region, $instance_id);
+            $result = Ec2Ipv6::change($client, $instance_id, true, (string) ($payload['expected_ipv6'] ?? ''));
+            $cached = self::cacheVerifiedAwsIpv6((int) $account->user_id, $account_id, $region, $result['instance']);
+            unset($result['instance']);
+            return [
+                'provider' => 'aws',
+                'resource_id' => $instance_id,
+                'account_id' => (string) $account_id,
+                'region' => $region,
+                'ip_version' => 'ipv6',
+                'old_ip' => $result['old_ip'] === '' ? 'null' : $result['old_ip'],
+                'cached' => $cached,
+            ] + $result;
         }
 
-        return $this->changeAwsIpv4($client, $account_id, $region, $instance_id);
+        return $this->changeAwsIpv4($client, (int) $account->user_id, $account_id, $region, $instance_id);
     }
 
     private function normalizeChangeMethod(string $value): string
@@ -875,30 +901,25 @@ class InternalCloudflareDns extends BaseController
      * 不消耗 EIP 配额，但实例会有 1~2 分钟停机；仅适用于使用自动公网 IP 的实例。
      * reboot（软重启）不会换 IP，必须真正 stop 后再 start。
      */
-    private function changeAwsViaStopStart(object $client, int $account_id, string $region, string $instance_id): array
+    private function changeAwsViaStopStart(object $client, int $userId, int $account_id, string $region, string $instance_id): array
     {
         @set_time_limit(300);
 
         $instance = $this->describeAwsInstance($client, $instance_id);
-        if (! empty($instance['NetworkInterfaces'][0]['Association']['AllocationId'])) {
-            throw new \RuntimeException('Instance has an Elastic IP attached; stop/start will not change its public IP. Use the EIP method or disassociate the EIP first.');
-        }
+        $old_public_ip = Ec2Address::autoAssignedIpv4($client, $instance_id, $instance);
 
-        $old_public_ip = self::awsInstancePublicIpv4($instance);
-
-        $client->stopInstances(['InstanceIds' => [$instance_id]]);
+        $client->stopInstances(['InstanceIds' => [$instance_id], '@retries' => 0]);
         $this->waitForAwsInstanceState($client, $instance_id, 'stopped', 180);
 
-        $client->startInstances(['InstanceIds' => [$instance_id]]);
+        $client->startInstances(['InstanceIds' => [$instance_id], '@retries' => 0]);
         $this->waitForAwsInstanceState($client, $instance_id, 'running', 180);
 
         $instance = $this->describeAwsInstance($client, $instance_id);
-        $new_public_ip = self::awsInstancePublicIpv4($instance);
-        if ($new_public_ip === '') {
-            throw new \RuntimeException('Instance has no public IPv4 after restart; the subnet may have auto-assign public IP disabled.');
+        $new_public_ip = Ec2Address::autoAssignedIpv4($client, $instance_id, $instance);
+        if ($old_public_ip === $new_public_ip) {
+            throw new AwsPanelException('实例已重启，未确认公网 IPv4 发生变化，请核对后再操作');
         }
-
-        self::cacheChangedAwsInstance($account_id, $region, $instance, 'ipv4', $new_public_ip);
+        self::cacheChangedAwsIpv4($userId, $account_id, $region, $instance, $new_public_ip);
 
         return [
             'provider' => 'aws',
@@ -949,118 +970,19 @@ class InternalCloudflareDns extends BaseController
         }
     }
 
-    private function changeAwsIpv4(object $client, int $account_id, string $region, string $instance_id): array
+    private function changeAwsIpv4(object $client, int $userId, int $account_id, string $region, string $instance_id): array
     {
-        $result = $client->describeInstances([
-            'Filters' => [[
-                'Name' => 'instance-id',
-                'Values' => [$instance_id],
-            ]],
-        ]);
-        $instance = $result['Reservations'][0]['Instances'][0] ?? null;
-        if ($instance === null) {
-            throw new \RuntimeException('AWS instance not found: ' . $instance_id);
-        }
-
-        $old_public_ip = 'null';
-        if (isset($instance['NetworkInterfaces'][0]['Association']['AllocationId'])) {
-            $old_allocation_id = $instance['NetworkInterfaces'][0]['Association']['AllocationId'];
-            $old_public_ip = $instance['NetworkInterfaces'][0]['Association']['PublicIp'] ?? 'null';
-
-            $eni_result = $client->describeNetworkInterfaces([
-                'Filters' => [[
-                    'Name' => 'association.allocation-id',
-                    'Values' => [$old_allocation_id],
-                ]],
-            ]);
-            $association_id = $eni_result['NetworkInterfaces'][0]['Association']['AssociationId'] ?? null;
-            if ($association_id) {
-                $client->disassociateAddress([
-                    'AssociationId' => $association_id,
-                ]);
-            }
-
-            $client->releaseAddress([
-                'AllocationId' => $old_allocation_id,
-            ]);
-        }
-
-        try {
-            [$new_public_ip, $new_allocation_id] = AwsApi::allocateAddress($client);
-        } catch (\Aws\Exception\AwsException $e) {
-            // 配额已满：自动释放本区域未关联的孤儿 EIP 后重试一次
-            if ($e->getAwsErrorCode() !== 'AddressLimitExceeded'
-                || AwsApi::releaseUnassociatedAddresses($client) <= 0) {
-                throw $e;
-            }
-            [$new_public_ip, $new_allocation_id] = AwsApi::allocateAddress($client);
-        }
-        // 绑定新弹性 IP，失败则释放刚申请的 IP，避免僵尸 EIP 占满配额
-        try {
-            $client->associateAddress([
-                'AllocationId' => $new_allocation_id,
-                'InstanceId' => $instance_id,
-            ]);
-        } catch (\Exception $e) {
-            $client->releaseAddress(['AllocationId' => $new_allocation_id]);
-            throw $e;
-        }
-        self::cacheChangedAwsInstance($account_id, $region, $instance, 'ipv4', $new_public_ip);
-
+        $result = Ec2Address::assign($client, $instance_id, false);
+        $cached = self::cacheChangedAwsIpv4($userId, $account_id, $region, $result['instance'], $result['new_ip']);
+        unset($result['instance']);
         return [
             'provider' => 'aws',
             'resource_id' => $instance_id,
             'account_id' => (string) $account_id,
             'region' => $region,
             'ip_version' => 'ipv4',
-            'old_ip' => $old_public_ip,
-            'new_ip' => $new_public_ip,
-            'allocation_id' => $new_allocation_id,
-        ];
-    }
-
-    private function changeAwsIpv6(object $client, int $account_id, string $region, string $instance_id): array
-    {
-        $result = $client->describeInstances([
-            'Filters' => [[
-                'Name' => 'instance-id',
-                'Values' => [$instance_id],
-            ]],
-        ]);
-        $instance = $result['Reservations'][0]['Instances'][0] ?? null;
-        if ($instance === null) {
-            throw new \RuntimeException('AWS instance not found: ' . $instance_id);
-        }
-
-        $network_interface = $instance['NetworkInterfaces'][0] ?? null;
-        if ($network_interface === null) {
-            throw new \RuntimeException('No network interface found for AWS instance ' . $instance_id . '.');
-        }
-
-        $vpc_id = $instance['VpcId'] ?? null;
-        $subnet_id = $instance['SubnetId'] ?? null;
-        $network_interface_id = $network_interface['NetworkInterfaceId'] ?? null;
-        if ($vpc_id === null || $subnet_id === null || $network_interface_id === null) {
-            throw new \RuntimeException('Missing VPC, subnet, or network interface information for AWS instance ' . $instance_id . '.');
-        }
-
-        $old_ipv6_addresses = array_column($network_interface['Ipv6Addresses'] ?? [], 'Ipv6Address');
-        AwsApi::unassignIpv6Addresses($client, $network_interface_id, $old_ipv6_addresses);
-        AwsApi::ensureSubnetIpv6CidrBlock($client, $vpc_id, $subnet_id);
-        AwsApi::ensureRouteTableIpv6Route($client, $vpc_id, $subnet_id);
-        $new_ipv6 = AwsApi::assignIpv6Addresses($client, $network_interface_id);
-        self::cacheChangedAwsInstance($account_id, $region, $instance, 'ipv6', $new_ipv6);
-
-        return [
-            'provider' => 'aws',
-            'resource_id' => $instance_id,
-            'account_id' => (string) $account_id,
-            'region' => $region,
-            'ip_version' => 'ipv6',
-            'old_ip' => $old_ipv6_addresses === [] ? 'null' : implode(', ', $old_ipv6_addresses),
-            'new_ip' => $new_ipv6,
-            'network_interface_id' => $network_interface_id,
-        ];
+            'cached' => $cached,
+        ] + $result;
     }
 
     private function isTruthy($value): bool

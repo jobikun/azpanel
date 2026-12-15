@@ -127,8 +127,9 @@
                     timeout: 0,
                 });
                 $.ajax({
-                    method: 'GET',
-                    url: "/user/aws/{$account.id}",
+                    method: 'POST',
+                    url: "/user/aws/{$account.id}/region",
+                    headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
                     data: {
                         action: 'enableRegion',
                         region: region,

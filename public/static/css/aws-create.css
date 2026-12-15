@@ -1,0 +1,43 @@
+.ec-launch,.ec-launch * {box-sizing:border-box}
+.ec-launch h1,.ec-launch h2 {display:flex;align-items:center;gap:12px;margin:0}
+.ec-launch h2 {font-weight:600;font-size:17px;margin-bottom:19px}
+.ec-launch h2 span {display:grid;place-items:center;background:#edf3ff;color:var(--blue);border-radius:8px;width:28px;height:28px;font-size:14px}
+.ec-launch small {color:var(--muted);font-size:13px;margin-left:auto;font-weight:400}
+.ec-launch form {display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:20px;align-items:start}
+.ec-launch .box,.ec-launch dialog {padding:22px}
+.ec-launch .box {margin:0 0 16px}
+.ec-launch aside.box {position:sticky;top:calc(var(--bar) + 20px);max-height:calc(100vh - var(--bar) - 40px);overflow:auto}
+.ec-launch .ec-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;min-width:0;border:0;padding:0;margin:0}
+.ec-launch .ec-trio {grid-template-columns:repeat(3,minmax(0,1fr))}
+.ec-launch .ec-wide {grid-column:1/-1}
+.ec-launch label {display:block;font-weight:500;min-width:0;margin:0}
+.ec-launch :is(input:not([type=checkbox]),select,textarea) {display:block;width:100%;font:inherit;font-weight:400;color:var(--ink);background:white;border:1px solid #d6dfed;border-radius:8px;padding:9px 11px;height:41px;margin:7px 0 0}
+.ec-launch :is(input,select,textarea):focus {outline:2px solid #dbe7ff;border-color:var(--blue)}
+.ec-launch textarea {height:auto;resize:vertical}
+.ec-launch input[type=checkbox] {accent-color:var(--blue);width:16px;height:16px;vertical-align:middle;margin:0 3px 2px 0}
+.ec-launch .ec-checks {display:flex;gap:12px 20px;flex-wrap:wrap;margin-top:16px}
+.ec-launch .ec-checks label {cursor:pointer;font-weight:400}
+.ec-launch p {color:var(--muted);font-size:13px;line-height:1.7;margin:12px 0;overflow-wrap:anywhere}
+.ec-launch p:last-child {margin-bottom:0}
+.ec-launch p:empty {display:none}
+.ec-launch details, .ec-launch dl {border-top:1px solid var(--line);margin:17px 0 0;padding-top:15px}
+.ec-launch details>*+* {margin-top:15px!important}
+.ec-launch details summary {cursor:pointer;color:var(--blue)}
+.ec-launch dl {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:15px 10px;border-bottom:1px solid var(--line);padding-bottom:18px}
+.ec-launch dt {font-weight:400;color:var(--muted)}
+.ec-launch dd {text-align:right;margin:0;overflow-wrap:anywhere}
+.ec-launch #create {width:100%;margin-top:20px}
+.ec-launch #create:disabled {cursor:default;opacity:.55}
+.ec-launch #ec-confirm-text {white-space:pre-line;color:var(--ink);line-height:1.9;font-size:14px}
+.ec-launch .actions {justify-content:flex-end;margin-top:20px}
+.ec-launch .ec-error {color:#b42318}
+@media(max-width:1110px) {
+    .ec-launch form {grid-template-columns:100%;gap:0}
+    .ec-launch aside.box {position:static;max-height:none}
+}
+@media(max-width:650px) {
+    .ec-launch .ec-grid {grid-template-columns:100%}
+    .ec-launch .box,.ec-launch dialog {padding:16px}
+    .ec-launch .page-line {align-items:start;flex-wrap:wrap}
+    .ec-launch .page-line h1 {font-size:21px}
+}

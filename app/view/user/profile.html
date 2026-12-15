@@ -110,9 +110,10 @@
                         </div>
                         <div class="mdui-textfield mdui-textfield-floating-label mdui-col-md-6">
                             <i class="mdui-icon material-icons">vpn_key</i>
-                            <label class="mdui-textfield-label">默认登录密码</label>
-                            <input class="mdui-textfield-input" id="vm_default_credentials"
-                                value="{$personalise.vm_default_credentials}">
+                            <label class="mdui-textfield-label">默认登录密码（若不知道原密码，请先设置新密码）</label>
+                            <input type="password" autocomplete="new-password" class="mdui-textfield-input" id="vm_default_credentials"
+                                placeholder="留空保留现有密码">
+                            <button type="button" class="show-secret" data-reveal="vm_default_credentials">显示</button>
                         </div>
                         <div class="mdui-textfield mdui-textfield-floating-label mdui-col-md-6">
                             <i class="mdui-icon material-icons">code</i>
@@ -199,9 +200,9 @@
                         {if empty($ssh_key)}
                         <p>此账户没有已生成的 SSH 密钥对，可点击下方按钮生成，然后刷新此页面</p>
                         <p style="color: red;">注意：私钥仅提供一次下载，遗失后可重置密钥，但不可找回旧密钥</p>
-                        <a id="create_sshkey" href="/user/profile/sshkey"
+                        <button type="button" id="create_sshkey"
                             class="mdui-m-t-2 mdui-btn mdui-btn-raised mdui-btn-dense mdui-color-indigo mdui-ripple">创建
-                        </a>
+                        </button>
                         {else /}
                         <p>此为公钥，请使用创建时下载的私钥登录</p>
                         <pre><code class="language-bash" style="white-space: pre-wrap; word-wrap: break-word;">{$ssh_key->public_key}</code></pre>
@@ -344,6 +345,23 @@
         );
     });
 
+    document.getElementById('create_sshkey')?.addEventListener('click', async function () {
+        this.disabled = true;
+        try {
+            const reply = await fetch('/user/profile/sshkey', {method: 'POST', cache: 'no-store',
+                headers: {'X-Cloud-Csrf': document.querySelector('meta[name="cloud-csrf"]').content}});
+            if (!reply.ok || !reply.headers.has('Content-Disposition')) throw Error();
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(await reply.blob());
+            a.download = 'azpanel.pem';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+            mdui.alert('请妥善保存下载的私钥，刷新页面即可查看公钥。');
+        } catch {
+            this.disabled = false;
+            mdui.alert('无法下载，请刷新页面检查密钥状态。');
+        }
+    });
     $('#reset_sshkey').on('click', function () {
         mdui.confirm('若遗失初次创建时下载的私钥，可使用此功能重置。使用旧密钥创建的虚拟机，仍可使用旧密钥登录', '重置密钥',
             function () {
@@ -370,7 +388,6 @@
     $("#vm_location").prop('value', '{$personalise.vm_location}');
     $("#vm_disk_size").prop('value', '{$personalise.vm_disk_size}');
     $("#vm_default_identity").prop('value', '{$personalise.vm_default_identity}');
-    $("#vm_default_credentials").prop('value', '{$personalise.vm_default_credentials}');
     $("#auto_refresh_rate").prop('value', '{$refresh_setting.rate}');
 </script>
 {include file="../app/view/user/footer.html" /}

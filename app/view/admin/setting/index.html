@@ -157,8 +157,7 @@
                             <div class="mdui-textfield mdui-textfield-floating-label">
                                 <i class="mdui-icon material-icons">vpn_lock</i>
                                 <label class="mdui-textfield-label">secret</label>
-                                <textarea class="mdui-textfield-input"
-                                    id="hcaptcha_secret">{$verify.hcaptcha_secret}</textarea>
+                                <input class="mdui-textfield-input" type="password" autocomplete="new-password" id="hcaptcha_secret" placeholder="留空保留现有凭据">
                             </div>
                             <button id="save_hcaptcha"
                                 class="mdui-m-t-2 mdui-btn mdui-btn-raised mdui-btn-dense mdui-color-indigo mdui-ripple">保存</button>

@@ -396,7 +396,7 @@ class AzureList
             'vm_disk_size' => '32',
             'vm_default_script' => '',
             'vm_default_identity' => $user,
-            'vm_default_credentials' => 'Azure123456789',
+            'vm_default_credentials' => bin2hex(random_bytes(12)) . 'Aa2',
         ];
 
         return json_encode($personalise);

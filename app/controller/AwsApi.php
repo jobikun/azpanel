@@ -3,10 +3,19 @@
 namespace app\controller;
 
 use app\BaseController;
+use app\service\AwsPanelException;
+use app\service\Ec2LaunchNetwork;
+use app\service\Ec2Management;
 use Aws\ServiceQuotas\ServiceQuotasClient;
 
 class AwsApi extends BaseController
 {
+    // These static SDK helpers may only be called by the application's authorized handlers.
+    protected function initialize()
+    {
+        abort(404);
+    }
+
     public static function normalizeInstanceAction(string $action): string
     {
         $actions = [
@@ -22,7 +31,7 @@ class AwsApi extends BaseController
         ];
 
         if (! isset($actions[$action])) {
-            throw new \InvalidArgumentException('Unsupported AWS EC2 action: ' . $action);
+            throw new AwsPanelException('不支持的 EC2 操作');
         }
 
         return $actions[$action];
@@ -31,7 +40,7 @@ class AwsApi extends BaseController
     public static function manageInstances(object $session, string $action, array $instance_ids): array
     {
         if ($instance_ids === []) {
-            throw new \InvalidArgumentException('No AWS EC2 instances selected.');
+            throw new AwsPanelException('No AWS EC2 instances selected.');
         }
 
         $action = self::normalizeInstanceAction($action);
@@ -42,6 +51,9 @@ class AwsApi extends BaseController
 
     public static function getQuota(string $region, string $ak, string $sk, ?string $proxy_url = null)
     {
+        if (!isset(AwsList::instanceRegion()[$region])) {
+            return 'null';
+        }
         try {
             $request_params = [
                 'region' => $region,
@@ -66,7 +78,8 @@ class AwsApi extends BaseController
             return 'null';
         }
 
-        return (int) $result['Quota']['Value'];
+        $value = $result['Quota']['Value'] ?? null;
+        return is_numeric($value) ? (int) $value : 'null';
     }
 
     public static function createAWSClient(
@@ -77,6 +90,9 @@ class AwsApi extends BaseController
         string $mode = 'quota',
         ?string $proxy_url = null
     ) {
+        if (!isset(AwsList::instanceRegion()[$region])) {
+            throw new AwsPanelException('请选择有效的 AWS 区域');
+        }
         $request_params = [
             'region' => $region,
             'version' => 'latest',
@@ -122,6 +138,9 @@ class AwsApi extends BaseController
      */
     public static function getRegionOptStatus(object $client, string $region): string
     {
+        if (!isset(AwsList::instanceRegion()[$region])) {
+            throw new AwsPanelException('请选择有效的 AWS 区域');
+        }
         $result = $client->getRegionOptStatus([
             'RegionName' => $region,
         ]);
@@ -131,7 +150,11 @@ class AwsApi extends BaseController
 
     public static function enableRegion(object $client, string $region): void
     {
+        if (!isset(AwsList::instanceRegion()[$region]) || !in_array($region, AwsList::optInRegions(), true)) {
+            throw new AwsPanelException('请选择可申请开通的 AWS 区域');
+        }
         $client->enableRegion([
+            '@retries' => 0,
             'RegionName' => $region,
         ]);
     }
@@ -148,6 +171,7 @@ class AwsApi extends BaseController
     public static function createVpc(object $session): string
     {
         $result = $session->createVpc([
+            '@retries' => 0,
             'CidrBlock' => '172.31.0.0/16',
             'AmazonProvidedIpv6CidrBlock' => true,
         ]);
@@ -156,49 +180,52 @@ class AwsApi extends BaseController
 
     public static function createSubnet(object $session, string $vpc_id): string
     {
-        $subet_cidr = ['172.31.0.0/16', '172.31.0.0/20', '172.31.32.0/20'];
         $result = $session->createSubnet([
+            '@retries' => 0,
             'VpcId' => $vpc_id,
-            'CidrBlock' => $subet_cidr[0],
+            'CidrBlock' => '172.31.0.0/16',
         ]);
         return $result['Subnet']['SubnetId'];
     }
 
-    public static function describeImages(object $session, string $imageName, string $imageOwner): string
+    /** Validate the image and key pair before a batch creates any network resources. */
+    public static function prepareLaunch(object $session, array $plan): array
     {
         $result = $session->describeImages([
             'Filters' => [
-                [
-                    'Name' => 'name',
-                    'Values' => [
-                        $imageName,
-                    ],
-                ],
+                ['Name' => 'name', 'Values' => [$plan['imageName']]],
+                ['Name' => 'state', 'Values' => ['available']],
+                ['Name' => 'root-device-type', 'Values' => ['ebs']],
+                ['Name' => 'architecture', 'Values' => [AwsList::isArmInstanceType($plan['size']) ? 'arm64' : 'x86_64']],
             ],
-            'Owners' => [
-                $imageOwner,
-            ],
+            'Owners' => [$plan['imageOwner']],
         ]);
         $images = $result['Images'] ?? [];
-        if ($images === []) {
-            throw new \RuntimeException('No AWS AMI found for image "' . $imageName . '" with owner "' . $imageOwner . '" in the selected region.');
+        usort($images, static fn($a, $b) => strcmp($b['CreationDate'] ?? '', $a['CreationDate'] ?? ''));
+        $image = $images[0] ?? [];
+        if (empty($image['ImageId']) || empty($image['RootDeviceName'])) {
+            throw new AwsPanelException('该区域未返回兼容的 EBS 镜像，请更换区域或镜像');
         }
-
-        usort($images, static fn ($a, $b) => strcmp($b['CreationDate'] ?? '', $a['CreationDate'] ?? ''));
-
-        return $images[0]['ImageId'];
-    }
-
-    public static function createKeyPair(object $session, string $name): void
-    {
-        $session->createKeyPair([
-            'KeyName' => $name,
-        ]);
+        foreach ($image['BlockDeviceMappings'] ?? [] as $disk) {
+            $min = $disk['Ebs']['VolumeSize'] ?? 0;
+            if ($disk['DeviceName'] === $image['RootDeviceName'] && $plan['ebs']['VolumeSize'] < $min) {
+                throw new AwsPanelException("所选镜像的系统盘至少需要 {$min} GiB");
+            }
+        }
+        if (isset($plan['options']['KeyName'])) {
+            $key = $plan['options']['KeyName'];
+            $found = $session->describeKeyPairs(['KeyNames' => [$key]])['KeyPairs'][0] ?? [];
+            if (($found['KeyName'] ?? null) !== $key || $plan['windows'] && ($found['KeyType'] ?? '') !== 'rsa') {
+                throw new AwsPanelException('请检查密钥对所在区域，Windows 实例需使用 RSA 密钥对');
+            }
+        }
+        return ['imageId' => $image['ImageId'], 'device' => $image['RootDeviceName']];
     }
 
     public static function createSecurityGroup(object $session, string $name, ?string $vpc_id = null): string
     {
         $params = [
+            '@retries' => 0,
             'Description' => $name,
             'GroupName' => $name,
         ];
@@ -212,132 +239,53 @@ class AwsApi extends BaseController
     public static function authorizeSecurityGroupIngress(object $session, string $groupId, array $IpPermissions): void
     {
         $session->authorizeSecurityGroupIngress([
+            '@retries' => 0,
             'GroupId' => $groupId,
             'IpPermissions' => $IpPermissions,
         ]);
     }
 
-    public static function runInstances(
-        object $session,
-        string $imageId,
-        array $params,
-        string $groupId,
-        ?string $subnet_id = null
-    ): string {
-        $params = [
-            'BlockDeviceMappings' => [
-                [
-                    'DeviceName' => '/dev/xvda',
-                    'Ebs' => [
-                        'VolumeSize' => $params['disk_size'],
-                    ],
-                ],
-            ],
-            'ImageId' => $imageId,
-            'InstanceType' => $params['size'],
-            'KeyName' => $params['name'],
-            'MinCount' => 1,
-            'MaxCount' => 1,
-            'SecurityGroupIds' => [
-                $groupId,
-            ],
-            'UserData' => base64_encode($params['userDataRaw']),
-            'TagSpecifications' => [
-                [
-                    'ResourceType' => 'instance',
-                    'Tags' => [
-                        [
-                            'Key' => 'Name',
-                            'Value' => $params['name'],
-                        ],
-                    ],
-                ],
-            ],
+    public static function runInstances(object $session, array $plan, array $instance, string $groupId, ?string $subnet): string
+    {
+        $tags = array_merge([['Key' => 'Name', 'Value' => $instance['name']]], $plan['tags']);
+        $request = $plan['options'] + [
+            'BlockDeviceMappings' => [['DeviceName' => $plan['device'], 'Ebs' => $plan['ebs']]],
+            'ImageId' => $plan['imageId'],
+            'InstanceType' => $plan['size'],
+            'MinCount' => 1, 'MaxCount' => 1,
+            'TagSpecifications' => [['ResourceType' => 'instance', 'Tags' => $tags]],
+            'ClientToken' => bin2hex(random_bytes(24)),
+            '@retries' => 0,
         ];
-        if (isset($subnet_id)) {
-            $params['SubnetId'] = $subnet_id;
+        if ($instance['userDataRaw'] !== '') {
+            $request['UserData'] = base64_encode($instance['userDataRaw']);
         }
-        $result = $session->runInstances($params);
-        return $result['Instances'][0]['InstanceId'];
-    }
-
-    public static function allocateAddress(object $session): array
-    {
-        $result = $session->allocateAddress([
-            'Domain' => 'vpc',
-        ]);
-        return [
-            $result['PublicIp'],
-            $result['AllocationId'],
-        ];
-    }
-
-    /**
-     * 释放本账号在当前区域内未关联到任何实例/网卡的孤儿 EIP。
-     * 用于换 IP 撞到 AddressLimitExceeded 时自动清理历史残留、腾出配额。
-     * 只释放 AssociationId / InstanceId 均为空的 EIP，避免误删正在使用的地址。
-     *
-     * @param string|null $keep_allocation_id 跳过该 AllocationId（用于保护刚申请、尚未绑定的地址）
-     * @return int 实际释放的孤儿 EIP 数量
-     */
-    public static function releaseUnassociatedAddresses(object $session, ?string $keep_allocation_id = null): int
-    {
-        $result = $session->describeAddresses();
-        if (is_object($result) && method_exists($result, 'toArray')) {
-            $result = $result->toArray();
+        if ($subnet !== null) {
+            $request['NetworkInterfaces'] = [[
+                'DeviceIndex' => 0, 'SubnetId' => $subnet, 'Groups' => [$groupId],
+                'AssociatePublicIpAddress' => true, 'Ipv6AddressCount' => 1,
+                'DeleteOnTermination' => true,
+            ]];
+        } else {
+            $request['SecurityGroupIds'] = [$groupId];
         }
-
-        $released = 0;
-        foreach (($result['Addresses'] ?? []) as $address) {
-            if (! empty($address['AssociationId']) || ! empty($address['InstanceId'])) {
-                continue;
-            }
-            $allocation_id = (string) ($address['AllocationId'] ?? '');
-            if ($allocation_id === '') {
-                continue;
-            }
-            if ($keep_allocation_id !== null && $allocation_id === $keep_allocation_id) {
-                continue;
-            }
-            try {
-                $session->releaseAddress(['AllocationId' => $allocation_id]);
-                $released++;
-            } catch (\Exception $e) {
-                // 单个释放失败不影响其余清理
-            }
+        $id = $session->runInstances($request)['Instances'][0]['InstanceId'] ?? '';
+        if (!is_string($id) || !preg_match('/^i-(?:[0-9a-f]{8}|[0-9a-f]{17})$/D', $id)) {
+            throw new AwsPanelException('AWS 未返回有效的实例 ID，请核对云端实例列表');
         }
-
-        return $released;
-    }
-
-    public static function waitForInstanceToRun(object $session, string $InstanceId): void
-    {
-        while (true) {
-            $result = $session->describeInstances([
-                'Filters' => [
-                    [
-                        'Name' => 'instance-id',
-                        'Values' => [
-                            $InstanceId,
-                        ],
-                    ],
-                ],
-            ]);
-            if ($result['Reservations'][0]['Instances'][0]['State']['Name'] !== 'pending') {
-                break;
-            }
-        }
+        return $id;
     }
 
     public static function createInternetGateway(object $session): string
     {
-        $result = $session->createInternetGateway();
+        $result = $session->createInternetGateway(['@retries' => 0]);
         return $result['InternetGateway']['InternetGatewayId'];
     }
 
     public static function attachInternetGateway(object $session, string $internetGatewayId, string $vpc_id): void
     {
         $session->attachInternetGateway([
+            '@retries' => 0,
             'InternetGatewayId' => $internetGatewayId,
             'VpcId' => $vpc_id,
         ]);
@@ -346,19 +294,11 @@ class AwsApi extends BaseController
     public static function modifyVpcAttribute(object $session, string $vpc_id): void
     {
         $session->modifyVpcAttribute([
+            '@retries' => 0,
             'VpcId' => $vpc_id,
             'EnableDnsHostnames' => [
                 'Value' => true,
             ],
-        ]);
-    }
-
-    public static function associateAddress(object $session, string $AllocationId, string $subnet_id, string $InstanceId): void
-    {
-        $session->associateAddress([
-            'AllocationId' => $AllocationId,
-            'SubnetId' => $subnet_id,
-            'InstanceId' => $InstanceId,
         ]);
     }
 
@@ -374,60 +314,37 @@ class AwsApi extends BaseController
                 ],
             ],
         ]);
-        return $result['Reservations'][0]['Instances'][0]['NetworkInterfaces'][0]['NetworkInterfaceId'];
+        return Ec2Management::primaryInterface($result['Reservations'][0]['Instances'][0])['NetworkInterfaceId'];
     }
 
-    public static function getIpv6CidrBlock(object $session, string $vpc_id): string
+    public static function ensureVpcIpv6CidrBlock(object $session, string $vpc_id, bool $requested = false): string
     {
-        $result = $session->describeVpcs([
-            'VpcIds' => [
-                $vpc_id,
-            ],
-        ]);
-        foreach ($result['Vpcs'][0]['Ipv6CidrBlockAssociationSet'] ?? [] as $association) {
-            if (($association['Ipv6CidrBlockState']['State'] ?? null) === 'associated') {
-                return $association['Ipv6CidrBlock'];
+        for ($i = 0; $i < 30; $i++) {
+            $vpc = $session->describeVpcs(['VpcIds' => [$vpc_id]])['Vpcs'][0] ?? [];
+            if (($vpc['VpcId'] ?? '') !== $vpc_id) {
+                throw new AwsPanelException('无法确认当前 VPC，请检查网络权限');
             }
-        }
-
-        throw new \RuntimeException('No associated IPv6 CIDR block found for VPC ' . $vpc_id . '.');
-    }
-
-    public static function ensureVpcIpv6CidrBlock(object $session, string $vpc_id): string
-    {
-        try {
-            return self::getIpv6CidrBlock($session, $vpc_id);
-        } catch (\RuntimeException $e) {
-            $result = $session->describeVpcs([
-                'VpcIds' => [
-                    $vpc_id,
-                ],
-            ]);
-            $has_pending_association = false;
-            foreach ($result['Vpcs'][0]['Ipv6CidrBlockAssociationSet'] ?? [] as $association) {
-                if (($association['Ipv6CidrBlockState']['State'] ?? null) !== 'disassociated') {
-                    $has_pending_association = true;
-                    break;
+            foreach ($vpc['Ipv6CidrBlockAssociationSet'] ?? [] as $association) {
+                $state = $association['Ipv6CidrBlockState']['State'] ?? null;
+                if ($state === 'associated') {
+                    return $association['Ipv6CidrBlock'];
+                }
+                if ($state !== 'disassociated') {
+                    $requested = true;
                 }
             }
-
-            if (!$has_pending_association) {
+            // CreateVpc already requested a block. Its association can initially be invisible.
+            if (!$requested) {
                 $session->associateVpcCidrBlock([
+                    '@retries' => 0,
                     'AmazonProvidedIpv6CidrBlock' => true,
                     'VpcId' => $vpc_id,
                 ]);
+                $requested = true;
             }
+            sleep(2);
         }
-
-        for ($i = 0; $i < 30; $i++) {
-            try {
-                return self::getIpv6CidrBlock($session, $vpc_id);
-            } catch (\RuntimeException $e) {
-                sleep(2);
-            }
-        }
-
-        throw new \RuntimeException('Timed out waiting for VPC IPv6 CIDR block association.');
+        throw new AwsPanelException('等待 VPC 的 IPv6 网段分配超时，请检查网络配置');
     }
 
     public static function calculatingIpv6Subnets(string $ipv6_cidr): string
@@ -493,12 +410,13 @@ class AwsApi extends BaseController
     public static function associateSubnetCidrBlock(object $session, string $use_ipv6_subnet, string $subnet_id): void
     {
         $session->associateSubnetCidrBlock([
+            '@retries' => 0,
             'Ipv6CidrBlock' => $use_ipv6_subnet,
             'SubnetId' => $subnet_id,
         ]);
     }
 
-    public static function ensureSubnetIpv6CidrBlock(object $session, string $vpc_id, string $subnet_id): string
+    public static function ensureSubnetIpv6CidrBlock(object $session, string $vpc_id, string $subnet_id, bool $vpcIpv6Requested = false): string
     {
         $subnet_cidr = self::getSubnetIpv6CidrBlock($session, $subnet_id);
         if ($subnet_cidr !== null) {
@@ -519,7 +437,7 @@ class AwsApi extends BaseController
         }
 
         if (!$has_pending_association) {
-            $vpc_cidr = self::ensureVpcIpv6CidrBlock($session, $vpc_id);
+            $vpc_cidr = self::ensureVpcIpv6CidrBlock($session, $vpc_id, $vpcIpv6Requested);
             self::associateSubnetCidrBlock($session, self::getAvailableIpv6SubnetCidr($session, $vpc_id, $vpc_cidr), $subnet_id);
         }
 
@@ -537,10 +455,15 @@ class AwsApi extends BaseController
     public static function assignIpv6Addresses(object $session, string $NetworkInterfaceId): string
     {
         $result = $session->assignIpv6Addresses([
+            '@retries' => 0,
             'NetworkInterfaceId' => $NetworkInterfaceId,
             'Ipv6AddressCount' => 1,
         ]);
-        return $result['AssignedIpv6Addresses'][0];
+        $ip = $result['AssignedIpv6Addresses'][0] ?? '';
+        if (($result['NetworkInterfaceId'] ?? null) !== $NetworkInterfaceId || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            throw new AwsPanelException('未能确认 IPv6 分配结果，请刷新实例后核对网卡地址');
+        }
+        return $ip;
     }
 
     public static function unassignIpv6Addresses(object $session, string $NetworkInterfaceId, array $ipv6_addresses): void
@@ -550,6 +473,7 @@ class AwsApi extends BaseController
         }
 
         $session->unassignIpv6Addresses([
+            '@retries' => 0,
             'NetworkInterfaceId' => $NetworkInterfaceId,
             'Ipv6Addresses' => $ipv6_addresses,
         ]);
@@ -572,6 +496,7 @@ class AwsApi extends BaseController
 
         $internet_gateway_id = self::describeInternetGateways($session, $vpc_id);
         $session->createRoute([
+            '@retries' => 0,
             'DestinationIpv6CidrBlock' => '::/0',
             'GatewayId' => $internet_gateway_id,
             'RouteTableId' => $route_table_id,
@@ -650,11 +575,13 @@ class AwsApi extends BaseController
     public static function createRoute(object $session, string $InternetGatewayId, string $RouteTableId): void
     {
         $session->createRoute([
+            '@retries' => 0,
             'DestinationIpv6CidrBlock' => '::/0',
             'GatewayId' => $InternetGatewayId,
             'RouteTableId' => $RouteTableId,
         ]);
         $session->createRoute([
+            '@retries' => 0,
             'DestinationCidrBlock' => '0.0.0.0/0',
             'GatewayId' => $InternetGatewayId,
             'RouteTableId' => $RouteTableId,
@@ -667,75 +594,37 @@ class AwsApi extends BaseController
         return count($result['Vpcs']);
     }
 
-    public static function getInstancePublicIpv4(object $session, string $instance_id): string
+    public static function launch(object $client, array $plan, array $instance, ?Ec2LaunchNetwork $network = null): array
     {
-        while (true) {
-            $result = $session->describeInstances([
-                'Filters' => [
-                    [
-                        'Name' => 'instance-id',
-                        'Values' => [
-                            $instance_id,
-                        ],
-                    ],
-                ],
-            ]);
-            if (isset($result['Reservations'][0]['Instances'][0]['NetworkInterfaces'][0]['Association']['PublicIp'])) {
+        $network ??= new Ec2LaunchNetwork($client);
+        $id = $network->submit($plan, $instance);
+
+        // A successful RunInstances may precede DescribeInstances visibility. Never retry a
+        // chargeable launch because a read failed, a subnet is private or an IP is pending.
+        $info = [];
+        for ($i = 0; $i < 5; $i++) {
+            try {
+                $result = $client->describeInstances(['InstanceIds' => [$id]]);
+                $info = $result['Reservations'][0]['Instances'][0] ?? [];
+                if (($info['State']['Name'] ?? 'pending') !== 'pending') {
+                    break;
+                }
+            } catch (\Aws\Exception\AwsException $e) {
+                if ($e->getAwsErrorCode() !== 'InvalidInstanceID.NotFound') {
+                    break;
+                }
+            } catch (\Throwable $e) {
                 break;
             }
-            sleep(2);
+            if ($i < 4) {
+                sleep(1);
+            }
         }
-        return $result['Reservations'][0]['Instances'][0]['NetworkInterfaces'][0]['Association']['PublicIp'];
-    }
-
-    public static function createIpv6EC2(object $client, array $params): array
-    {
-        $name = $params['name'];
-        $vpc_id = self::createVpc($client);
-        $subnet_id = self::createSubnet($client, $vpc_id);
-        $imageId = self::describeImages($client, $params['imageName'], $params['imageOwner']);
-        self::createKeyPair($client, $name);
-        $groupId = self::createSecurityGroup($client, $name, $vpc_id);
-        self::authorizeSecurityGroupIngress($client, $groupId, $params['IpPermissions']);
-        $instance_id = self::runInstances($client, $imageId, $params, $groupId, $subnet_id);
-        $public_ip = self::allocateAddress($client); // array return
-        self::waitForInstanceToRun($client, $instance_id);
-        $internetGatewayId = self::createInternetGateway($client);
-        self::attachInternetGateway($client, $internetGatewayId, $vpc_id);
-        self::modifyVpcAttribute($client, $vpc_id);
-        self::associateAddress($client, $public_ip[1], $subnet_id, $instance_id);
-        $NetworkInterfaceId = self::getNetworkInterfaceId($client, $instance_id);
-        $ipv6_cidr = self::getIpv6CidrBlock($client, $vpc_id);
-        $use_ipv6_subnet = self::calculatingIpv6Subnets($ipv6_cidr);
-        self::associateSubnetCidrBlock($client, $use_ipv6_subnet, $subnet_id);
-        $ipv6_addr = self::assignIpv6Addresses($client, $NetworkInterfaceId); // return ipv6 address
-        $RouteTableId = self::describeRouteTables($client, $vpc_id);
-        $InternetGatewayId = self::describeInternetGateways($client, $vpc_id);
-        self::createRoute($client, $InternetGatewayId, $RouteTableId);
-
         return [
-            'vpc_id' => $vpc_id,
-            'subnet_id' => $subnet_id,
-            'instance_id' => $instance_id,
-            'public_ip' => $public_ip[0],
-            'ipv6_cidr' => $ipv6_cidr,
-            'ipv6_addr' => $ipv6_addr,
-        ];
-    }
-
-    public static function createOnlyIpv4EC2(object $client, array $params): array
-    {
-        $name = $params['name'];
-        $imageId = self::describeImages($client, $params['imageName'], $params['imageOwner']);
-        self::createKeyPair($client, $name);
-        $groupId = self::createSecurityGroup($client, $name);
-        self::authorizeSecurityGroupIngress($client, $groupId, $params['IpPermissions']);
-        $instance_id = self::runInstances($client, $imageId, $params, $groupId);
-        $public_ip = self::getInstancePublicIpv4($client, $instance_id);
-
-        return [
-            'instance_id' => $instance_id,
-            'public_ip' => $public_ip,
+            'instance_id' => $id,
+            'public_ip' => $info['PublicIpAddress'] ?? '',
+            'ipv6_addr' => Ec2Management::primaryInterface($info)['Ipv6Addresses'][0]['Ipv6Address'] ?? '',
+            'status' => $info['State']['Name'] ?? 'pending',
         ];
     }
 }

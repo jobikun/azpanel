@@ -12,7 +12,7 @@ use think\facade\Route;
 
 Route::pattern([
     'id'    => '\d+',
-    'name'  => '[\w\-]+',
+    'name'  => '[A-Za-z0-9_.()%\x80-\xff-]{1,1080}',
     'uuid'  => '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}',
 ]);
 
@@ -41,11 +41,13 @@ Route::post('/forget',         'Auth/resetPassword');
 Route::get('/user',            'UserDashboard/index');
 Route::get('/user/login',      'UserDashboard/loginLog');
 Route::get('/user/share',      'UserDashboard/shareList');
+Route::post('/user/share/:id/copy', 'UserDashboard/copyShare');
+Route::post('/user/share/:id/renew', 'UserDashboard/renewShare');
 Route::get('/user/recycle',    'UserDashboard/recycle');
 
 // 个人资料
 Route::get('/user/profile',                       'UserDashboard/profile');
-Route::get('/user/profile/sshkey',                'UserDashboard/createSshKey');
+Route::post('/user/profile/sshkey',               'UserDashboard/createSshKey');
 Route::put('/user/profile/sshkey',                'UserDashboard/resetSshKey');
 Route::put('/user/profile/notify',                'UserDashboard/saveNotify');
 Route::put('/user/profile/passwd',                'UserDashboard/savePasswd');
@@ -54,14 +56,14 @@ Route::put('/user/profile/personalise',           'UserDashboard/savePersonalise
 Route::post('/user/proxy/api/test',               'UserProxy/testApi');
 Route::post('/user/proxy/import',                 'UserProxy/importProxies');
 Route::post('/user/proxy/import/webshare',        'UserProxy/importWebshare');
-Route::resource('/user/proxy',                    'UserProxy');
+Route::resource('/user/proxy',                    'UserProxy')->except(['create', 'edit', 'read']);
 
 // 关于项目
 Route::get('/user/license',                       'UserDashboard/license');
 Route::get('/user/docs',                          'UserDashboard/docs');
 
 // Azure 账户
-Route::resource('/user/azure',                    'UserAzure');
+Route::post('/user/azure/:id/credentials',        'UserAzure/copyCredentials');
 Route::post('/user/azure/quota/:id',              'UserAzure/queryAccountQuota');
 Route::post('/user/azure/malaysiawest/:id',       'UserAzure/checkMalaysiaWest');
 Route::post('/user/azure/cost/:id',               'UserAzure/estimatedCost');
@@ -74,7 +76,11 @@ Route::post('/user/azure/update/:id',             'UserAzure/updateAzureSubscrip
 Route::delete('/user/azure/disabled',             'UserAzure/deleteAzureDisabledSubscription');
 Route::delete('/user/azure/resources',            'UserAzure/deleteResourceGroup');
 Route::get('/user/azure/resources/:id',           'UserAzure/readResourceGroupsList');
+// Keep a trailing segment so a group name ending in .html survives suffix stripping.
+Route::get('/user/azure/resources/:id/:name/items', 'UserAzure/readResourceGroup');
 Route::get('/user/azure/resources/:id/:name',     'UserAzure/readResourceGroup');
+
+Route::resource('/user/azure',                    'UserAzure');
 
 // Azure 服务器规则
 Route::resource('/user/server/azure/rule',        'UserAzureServerRule');
@@ -82,6 +88,7 @@ Route::get('/user/server/azure/rule/log',         'UserAzureServerRule/log');
 
 // Aws 账户
 Route::resource('/user/aws',                      'UserAws');
+Route::post('/user/aws/:id/region',              'UserAws/read');
 Route::post('/user/aws/search',                   'UserAws/searchAccount');
 
 // GCP 账户与 Compute Engine 实例
@@ -91,7 +98,7 @@ Route::get('/user/server/gcp/operation',          'UserGcpServer/operation');
 Route::post('/user/server/gcp/changeip',          'UserGcpServer/changeIp');
 Route::post('/user/server/gcp/addipv4',           'UserGcpServer/addIpv4');
 Route::post('/user/server/gcp/quick',             'UserGcpServer/quickCreate');
-Route::resource('/user/server/gcp',               'UserGcpServer');
+Route::resource('/user/server/gcp',               'UserGcpServer')->except(['edit']);
 
 Route::get('/user/alibaba/:id/httpdns',                  'UserAlibaba/manage');
 Route::get('/user/alibaba/:id/httpdns/zones',            'UserAlibaba/zones');
@@ -107,26 +114,35 @@ Route::post('/user/alibaba/:id/httpdns/records',         'UserAlibaba/saveRecord
 Route::put('/user/alibaba/:id/httpdns/records',          'UserAlibaba/updateRecord');
 Route::patch('/user/alibaba/:id/httpdns/records/status', 'UserAlibaba/recordStatus');
 Route::delete('/user/alibaba/:id/httpdns/records',       'UserAlibaba/deleteRecord');
-Route::resource('/user/alibaba',                         'UserAlibaba');
+Route::resource('/user/alibaba',                         'UserAlibaba')->except(['read']);
 
 // Aws 服务器
 Route::get('/user/server/aws/cached',             'UserAwsServer/cached');
+Route::post('/user/server/aws/configure/:id',     'UserAwsServer/configure');
 Route::post('/user/server/aws/remark',            'UserAwsServer/remark');
-Route::resource('/user/server/aws',               'UserAwsServer');
+Route::resource('/user/server/aws',               'UserAwsServer')->except(['edit', 'delete']);
 Route::post('/user/server/aws/addipv4',           'UserAwsServer/addIpv4');
 Route::post('/user/server/aws/addipv6',           'UserAwsServer/addIpv6');
 Route::post('/user/server/aws/changeip',          'UserAwsServer/changeIp');
 Route::post('/user/server/aws/changeipv6',        'UserAwsServer/changeIpv6');
 Route::post('/user/server/aws/releaseunusedips',  'UserAwsServer/releaseUnusedIps');
 
-// Linode 账户
-Route::resource('/user/linode',                   'UserLinode');
-
-// Linode 服务器
-Route::resource('/user/server/linode',            'UserLinodeServer');
+// Cloud consoles share the same screens and explicit resource operations.
+foreach (['linode' => 'UserLinode', 'digitalocean' => 'UserDigitalOcean'] as $cloud => $controller) {
+    Route::get("/user/{$cloud}",                                  $controller . '/index');
+    Route::get("/user/{$cloud}/create",                           $controller . '/index');
+    Route::post("/user/{$cloud}",                                 $controller . '/save');
+    Route::put("/user/{$cloud}/:id",                              $controller . '/update');
+    Route::delete("/user/{$cloud}/:id",                           $controller . '/delete');
+    Route::get("/user/server/{$cloud}",                           $controller . '/index');
+    Route::get("/user/server/{$cloud}/create",                    $controller . '/index');
+    Route::get("/user/server/{$cloud}/:id",                       $controller . '/resources')->pattern(['id' => '\d+']);
+    Route::get("/user/server/{$cloud}/:id/:resource",             $controller . '/resources');
+    Route::post("/user/server/{$cloud}/:id/:operation",           $controller . '/action');
+}
 
 // Azure 服务器
-Route::resource('/user/server/azure',             'UserAzureServer');
+Route::resource('/user/server/azure',             'UserAzureServer')->except(['edit', 'delete', 'update']);
 Route::post('/user/server/azure/search',          'UserAzureServer/search');
 Route::post('/user/server/azure/available',       'UserAzureServer/available');
 Route::post('/user/server/azure/price',           'UserAzureServer/price');
@@ -146,8 +162,8 @@ Route::get('/user/server/azure/:id/chart/[:gap]', 'UserAzureServer/chart');
 
 // 管理员
 Route::get('/admin',                              'AdminDashboard/index');
-Route::resource('/admin/ann',                     'AdminAnn');
-Route::resource('/admin/user',                    'AdminUser');
+Route::resource('/admin/ann',                     'AdminAnn')->except(['read']);
+Route::resource('/admin/user',                    'AdminUser')->except(['read']);
 Route::get('/admin/user/report',                  'AdminUser/userReport');
 Route::get('/admin/user/assets/:id',              'AdminUser/userAssets');
 Route::patch('/admin/user/remark/:id',            'AdminUser/remark');
@@ -184,7 +200,7 @@ Route::get('/admin/log/task/:id',                 'AdminLog/taskDetails');
 
 // 其他
 Route::get('/share',                              'Share/getShare');
-Route::get('/user/progress/:uuid',                'UserTask/ajaxQuery')->json();
+Route::get('/user/progress/:uuid',                'UserTask/ajaxQuery');
 
 // 代理测试
 Route::post('/proxy/test',                        'ProxyController/test');

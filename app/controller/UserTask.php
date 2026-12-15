@@ -4,7 +4,7 @@ namespace app\controller;
 
 use app\model\Task;
 
-class UserTask
+class UserTask extends UserBase
 {
     public static function create($user_id, $name, $params = null, $task_uuid = null)
     {

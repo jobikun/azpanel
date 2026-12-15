@@ -64,6 +64,11 @@
                                     mdui-menu="{target: '#action-{$account.id}', fixed: true}">操作</button>
                                 <ul class="mdui-menu" id="action-{$account.id}">
                                     <li class="mdui-menu-item">
+                                        <a class="mdui-ripple" href="/user/server/azure?id={$account.id}">
+                                            <i class="mdui-menu-item-icon mdui-icon material-icons">dns</i>管理实例
+                                        </a>
+                                    </li>
+                                    <li class="mdui-menu-item">
                                         <a target="_blank" class="mdui-ripple" href="/user/azure/{$account.id}/edit">
                                             <i class="mdui-menu-item-icon mdui-icon material-icons">edit</i>编辑信息
                                         </a>
@@ -230,6 +235,7 @@
 </main>
 </body>
 
+<script src="/static/js/share-links.js?v=20261216"></script>
 <script>
     $('#submit-search').click(function () {
         $.ajax({
@@ -410,7 +416,7 @@
 
     function estimatedCost(that) {
         let id = $(that).data('id');
-        mdui.confirm('此功能会先筛选出在虚拟机列表中归属于此账户的虚拟机，然后获取自虚拟机创建以来的所有入向流量数据，再通过对照虚拟机规格价目表，预估此账户的累计账单金额（仅包含虚拟机规格费和流量费）。请注意：<ul><li>如果你曾使用官方面板或其他面板创建了本面板没有收录的虚拟机规格，统计数据将缺少虚拟机费用的数据</li><li>由于不统计其他可能收费项目，预估的数据与真实数据将存在偏差，因此仅供参考</li><li>不能统计曾创建过，但现在已经删除的虚拟机产生的相关费用</li><li>流量费用按照 $0.08/GB 计算，预估费用货币为 USD</li><li>教育账户的两个免费虚拟机将参与统计</li><li>若虚拟机数目多，统计花费时间较长</li><ul>', '预估费用',
+        mdui.confirm('仅统计已同步的现有虚拟机。面板用系统盘存续时间和内置规格单价估算计算费，按 $0.08/GB 估算监控中可用的出向流量。未扣除停机时间、优惠和免费额度，也不含磁盘、公网 IP、其他服务或已删除实例。结果仅供参考，请以 Azure 账单为准。', '预估费用',
             function () {
                 var load = new mdui.alert('<div class=\"mdui-progress\"><div class=\"mdui-progress-indeterminate\"></div></div>', '进行中');
                 $.ajax({
@@ -419,12 +425,11 @@
                     dataType: "json",
                     success: function (data) {
                         load.close();
-                        if (data.status == '0') {
-                            mdui.alert(data.content, data.title);
-                        } else {
-                            mdui.alert(data.content, data.title);
-                            setTimeout("window.location = '/user/azure'", 1500);
-                        }
+                        mdui.alert(data.content, data.title);
+                    },
+                    error: function () {
+                        load.close();
+                        mdui.alert('无法读取该账户，请刷新并确认账户可用。', '统计失败');
                     }
                 });
             },
@@ -472,7 +477,7 @@
             return mdui.alert('请先勾选一个或多个账户的复选框', '分享失败');
         }
 
-        mdui.confirm('选中的账户将从当前面板移除，同时生成一个分享链接。其他人可通过此链接快速导入当前选中的账户', '创建分享链接',
+        mdui.confirm('将移除本地所选账户和对应的实例记录，云端资源仍计费。请先备份凭据。链接 24 小时内仅可领取一次，若领取后导入失败，需使用备份重新添加。', '创建分享链接',
             function () {
                 $.ajax({
                     method: 'PUT',
@@ -482,14 +487,11 @@
                         account_set: set,
                     },
                     success: function (data) {
-                        mdui.alert(data.content, data.title, function () {
-                            // https://www.zhangxinxu.com/wordpress/2021/10/js-copy-paste-clipboard/
-                            navigator.clipboard.writeText(data.share_link);
-                        },
-                            {
-                                confirmText: "复制并关闭",
-                            }
-                        );
+                        if (data.status != 1 || !data.share_link) return mdui.alert(data.content, data.title);
+                        mdui.alert('24 小时内仅可领取一次，请直接导入。未领取的链接可在「账户分享」中管理。', '分享成功', async function () {
+                            await window.panelShares.copy(data.share_link);
+                            location.assign('/user/share');
+                        }, {confirmText:'复制并查看分享'});
                     }
                 });
             },
@@ -511,7 +513,7 @@
             success: function (data) {
                 var width = data.schedule + '%';
                 $('.mdui-progress-determinate').css('width', width);
-                $('#hint').replaceWith("<p id=\"hint\">" + data.current + "</p>");
+                $('#hint').text(data.current || '');
             }
         });
     }

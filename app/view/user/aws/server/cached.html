@@ -58,7 +58,8 @@
                         {eq name="server.ip_version" value="ipv6"}
                         <button class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-ripple mdui-color-blue-grey"
                             style="font-size:12px;min-height:28px;line-height:28px"
-                            onclick="changeAwsIpv6('{$server.instance_id}', {$server.account_id}, '{$server.region}')">更换 IPv6</button>
+                            data-ip="{$server.current_ip}"
+                            onclick="changeAwsIpv6('{$server.instance_id}', {$server.account_id}, '{$server.region}', this.dataset.ip)">更换 IPv6</button>
                         {else/}
                         <button class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-ripple mdui-color-blue-grey"
                             style="font-size:12px;min-height:28px;line-height:28px"
@@ -100,6 +101,7 @@
             function (remark) {
                 $.ajax({
                     method: 'POST',
+                    headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
                     url: "/user/server/aws/remark",
                     data: {
                         resource_key: key,
@@ -120,15 +122,17 @@
         );
     }
 
-    function postAwsAddressAction(url, instanceId, accountId, location) {
+    function postAwsAddressAction(url, instanceId, accountId, location, expectedIp) {
         $.ajax({
             method: 'POST',
+            headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
             url: url,
             dataType: "json",
             data: {
                 instance_id: instanceId,
                 account_id: accountId,
                 location: location,
+                expected_ipv6: expectedIp || '',
             },
             success: function (data) {
                 mdui.alert(data.content, data.title, function () { window.location.reload(); });
@@ -146,10 +150,11 @@
         );
     }
 
-    function changeAwsIpv6(instanceId, accountId, location) {
-        mdui.confirm('将为实例 ' + instanceId + ' 更换公网 IPv6 地址（旧地址将被解绑）', '更换确认',
+    function changeAwsIpv6(instanceId, accountId, location, expectedIp) {
+        if (!/^[a-fA-F0-9:]+$/.test(expectedIp)) return mdui.alert('缓存地址无效，请刷新实例列表');
+        mdui.confirm('将为实例 ' + instanceId + ' 更换主网卡 IPv6 地址 ' + expectedIp + '，原地址将被解绑。', '更换确认',
             function () {
-                postAwsAddressAction("/user/server/aws/changeipv6", instanceId, accountId, location);
+                postAwsAddressAction("/user/server/aws/changeipv6", instanceId, accountId, location, expectedIp);
             },
             function () { },
             { confirmText: "确定", cancelText: "取消" }

@@ -3,7 +3,7 @@
     <div class="az-page-head"><div class="az-page-heading"><span class="az-provider-icon"><i class="mdui-icon material-icons">vpn_key</i></span><div>
         <p class="az-page-kicker">Google Cloud</p><h1 class="az-page-title">{if $account.id}编辑{else /}添加{/if} GCP 账户</h1>
         <p class="az-page-subtitle">每条账户记录对应 JSON 密钥中的一个 GCP 项目。</p>
-    </div></div></div>
+    </div></div><a class="btnx" href="/user/server/gcp">实例列表</a></div>
     <form id="gcp-account-form" class="mdui-card az-form-card">
         <div class="mdui-card-content">
             <div class="mdui-textfield"><label class="mdui-textfield-label" for="name">账户名称</label><input class="mdui-textfield-input" id="name" name="name" value="{$account.name}" maxlength="128" required></div>

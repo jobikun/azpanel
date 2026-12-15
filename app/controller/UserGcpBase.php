@@ -13,9 +13,7 @@ abstract class UserGcpBase extends UserBase
 {
     public function initialize()
     {
-        if ((int) session('is_login') !== 1 || (int) session('user_id') <= 0) {
-            throw new HttpResponseException(redirect('/login'));
-        }
+        $this->requireActiveUser();
         if (!session('gcp_csrf')) {
             session('gcp_csrf', bin2hex(random_bytes(32)));
         }

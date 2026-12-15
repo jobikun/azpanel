@@ -21,10 +21,10 @@
                                     class="mdui-icon material-icons">people</i>&nbsp;订阅详情
                             </p>
                             <div class="mdui-typo">
-                                <p>名称：<code>{$az_sub.value.0.displayName}</code></p>
-                                <p>状态：<code>{$az_sub.value.0.state}</code></p>
-                                <p>更新时间：<code>{:date('Y-m-d H:i:s', $account.az_sub_updated_at)}</code></p>
-                                <p>订阅 ID：<code>{$az_sub.value.0.subscriptionId}</code></p>
+                                <p>名称：<code>{$az_sub.value.0.displayName ?? '—'}</code></p>
+                                <p>状态：<code>{$az_sub.value.0.state ?? '—'}</code></p>
+                                <p>更新时间：<code>{:empty($account['az_sub_updated_at']) ? '—' : date('Y-m-d H:i:s', $account['az_sub_updated_at'])}</code></p>
+                                <p>订阅 ID：<code>{$az_sub.value.0.subscriptionId ?? '—'}</code></p>
                             </div>
                         </div>
                     </div>
@@ -37,9 +37,9 @@
                                     class="mdui-icon material-icons">flag</i>&nbsp;订阅政策
                             </p>
                             <div class="mdui-typo">
-                                <p>位置安置：<code>{$az_sub.value.0.subscriptionPolicies.locationPlacementId}</code></p>
-                                <p>配额 ID：<code>{$az_sub.value.0.subscriptionPolicies.quotaId}</code></p>
-                                <p>消费限额：<code>{$az_sub.value.0.subscriptionPolicies.spendingLimit}</code></p>
+                                <p>位置安置：<code>{$az_sub.value.0.subscriptionPolicies.locationPlacementId ?? '—'}</code></p>
+                                <p>配额 ID：<code>{$az_sub.value.0.subscriptionPolicies.quotaId ?? '—'}</code></p>
+                                <p>消费限额：<code>{$az_sub.value.0.subscriptionPolicies.spendingLimit ?? '—'}</code></p>
                             </div>
                         </div>
                     </div>
@@ -103,19 +103,28 @@
             dataType: "json",
             success: function (data) {
                 load.close();
-                var str = '';
-                for (var i = 0; i < data.result.length; i++) {
-                    str += "<tr><td>" + (i + 1) +
-                        "</td><td>" + data.result[i].name +
-                        "</td><td>" + data.result[i].note +
-                        "</td><td>" + data.result[i].limit +
-                        "</td><td>" + data.result[i].usage + "</td></tr>";
+                const table = document.getElementById('table_content');
+                table.replaceChildren();
+                if (!Array.isArray(data.result)) {
+                    mdui.alert('配额响应格式错误，请稍后再试。', '获取失败');
+                    return;
                 }
-                $("#table_content").html(str);
+                data.result.forEach(function (item, index) {
+                    const row = table.insertRow();
+                    [index + 1, item.name, item.note, item.limit, item.usage].forEach(function (value) {
+                        row.insertCell().textContent = value;
+                    });
+                });
+                if (!data.result.length) {
+                    const cell = table.insertRow().insertCell();
+                    cell.colSpan = 5;
+                    cell.textContent = '该区域暂无可用配额数据';
+                }
             },
-            error: function (data) {
+            error: function () {
                 load.close();
-                mdui.alert('首次获取可能会失败，一般重试即可解决问题', '获取失败');
+                document.getElementById('table_content').replaceChildren();
+                mdui.alert('请检查账户、订阅权限和所选地区。首次注册配额服务可能需要等待几分钟。', '获取失败');
             },
         });
     }

@@ -6,14 +6,55 @@ use app\controller\Notify;
 use app\controller\Tools;
 use app\model\Config;
 use think\facade\View;
+use think\facade\Db;
 
 class AdminSetting extends AdminBase
 {
+    private const SECRETS = ['hcaptcha_secret', 'smtp_password', 'telegram_token', 'ali_ak', 'ali_sk'];
+
+    private static function publicSettings(string $name): array
+    {
+        return array_diff_key(Config::group($name), array_flip(self::SECRETS));
+    }
+
+    private function saveSettings(array $items, bool $required = false)
+    {
+        $values = [];
+        foreach ($items as $item) {
+            $value = input($item . '/s', '');
+            if (in_array($item, self::SECRETS, true) && $value === '') {
+                if ($required && (string) Config::obtain($item) === '') {
+                    return json(Tools::msg('0', '保存失败', '请先填写必要的凭据'));
+                }
+                continue;
+            }
+            if ($required && trim($value) === '') {
+                return json(Tools::msg('0', '保存失败', '请填写所有必要项目'));
+            }
+            $values[$item] = $value;
+        }
+        if (in_array('smtp_host', $items, true) && !isset($values['smtp_password'])
+            && ($values['smtp_host'] !== Config::obtain('smtp_host')
+                || $values['smtp_username'] !== Config::obtain('smtp_username')
+                || $values['smtp_port'] !== (string) Config::obtain('smtp_port'))) {
+            return json(Tools::msg('0', '保存失败', '更换发信服务器、端口或账户时请重新填写密码'));
+        }
+        if (isset($values['ali_ak']) !== isset($values['ali_sk'])) {
+            return json(Tools::msg('0', '保存失败', '请同时填写 AccessKey ID 和 Secret，或均留空'));
+        }
+        Db::transaction(static function () use ($values) {
+            foreach ($values as $item => $value) {
+                Config::where('item', $item)->update(['value' => $value]);
+            }
+        });
+        return json(Tools::msg('1', '保存结果', '保存成功'));
+    }
+
     public function baseIndex()
     {
         View::assign('switch', Config::group('switch'));
         View::assign('register', Config::group('register'));
-        View::assign('verify', Config::group('verification_code'));
+        View::assign('verify', self::publicSettings('verification_code'));
         return View::fetch('../app/view/admin/setting/index.html');
     }
 
@@ -31,18 +72,15 @@ class AdminSetting extends AdminBase
             $list = ['hcaptcha_secret', 'hcaptcha_site_key'];
         }
 
-        foreach ($list as $item) {
-            $setting = Config::where('item', $item)->find();
-            $setting->value = input($item);
-            $setting->save();
+        if (!isset($list)) {
+            return json(Tools::msg('0', '保存失败', '设置分组无效'));
         }
-
-        return json(Tools::msg('1', '保存结果', '保存成功'));
+        return $this->saveSettings($list);
     }
 
     public function emailIndex()
     {
-        View::assign('smtp', Config::group('smtp'));
+        View::assign('smtp', self::publicSettings('smtp'));
         return View::fetch('../app/view/admin/setting/email.html');
     }
 
@@ -50,17 +88,7 @@ class AdminSetting extends AdminBase
     {
         $list = ['smtp_host', 'smtp_username', 'smtp_password', 'smtp_port', 'smtp_name', 'smtp_sender'];
 
-        foreach ($list as $item) {
-            if ((string) input($item) === '') {
-                return json(Tools::msg('0', '保存失败', '请填写所有项目'));
-            }
-
-            $setting = Config::where('item', $item)->find();
-            $setting->value = input($item);
-            $setting->save();
-        }
-
-        return json(Tools::msg('1', '保存结果', '保存成功'));
+        return $this->saveSettings($list, true);
     }
 
     public function emailPushTest()
@@ -78,7 +106,7 @@ class AdminSetting extends AdminBase
         try {
             Notify::email($recipient, '测试邮件', '这是一封测试邮件。如果你能收到，则可确认邮件推送功能工作正常');
         } catch (\Exception $e) {
-            return json(Tools::msg('0', '发送失败', $e->getMessage()));
+            return json(Tools::msg('0', '发送失败', '请核对通知配置和网络连接'));
         }
 
         return json(Tools::msg('1', '发送结果', '发送成功'));
@@ -95,7 +123,7 @@ class AdminSetting extends AdminBase
         try {
             Notify::telegram($recipient, '这是一条测试消息。如果你能收到，则可确认 Telegram 推送功能工作正常');
         } catch (\Exception $e) {
-            return json(Tools::msg('0', '发送失败', $e->getMessage()));
+            return json(Tools::msg('0', '发送失败', '请核对通知配置和网络连接'));
         }
 
         return json(Tools::msg('1', '发送结果', '发送成功'));
@@ -103,7 +131,7 @@ class AdminSetting extends AdminBase
 
     public function telegramIndex()
     {
-        View::assign('telegram', Config::group('telegram'));
+        View::assign('telegram', self::publicSettings('telegram'));
         return View::fetch('../app/view/admin/setting/telegram.html');
     }
 
@@ -111,17 +139,7 @@ class AdminSetting extends AdminBase
     {
         $list = ['telegram_account', 'telegram_token'];
 
-        foreach ($list as $item) {
-            if ((string) input($item) === '') {
-                return json(Tools::msg('0', '保存失败', '请填写所有项目'));
-            }
-
-            $setting = Config::where('item', $item)->find();
-            $setting->value = input($item);
-            $setting->save();
-        }
-
-        return json(Tools::msg('1', '保存结果', '保存成功'));
+        return $this->saveSettings($list, true);
     }
 
     public function customIndex()
@@ -134,18 +152,12 @@ class AdminSetting extends AdminBase
     {
         $list = ['custom_text', 'custom_script'];
 
-        foreach ($list as $item) {
-            $setting = Config::where('item', $item)->find();
-            $setting->value = input($item);
-            $setting->save();
-        }
-
-        return json(Tools::msg('1', '保存结果', '保存成功'));
+        return $this->saveSettings($list);
     }
 
     public function resolvIndex()
     {
-        View::assign('config', Config::group('resolv'));
+        View::assign('config', self::publicSettings('resolv'));
         return View::fetch('../app/view/admin/setting/resolv.html');
     }
 
@@ -153,12 +165,6 @@ class AdminSetting extends AdminBase
     {
         $list = ['ali_whitelist', 'resolv_sync', 'sync_immediately_after_creation', 'ali_domain', 'ali_ak', 'ali_sk', 'ali_ttl'];
 
-        foreach ($list as $item) {
-            $setting = Config::where('item', $item)->find();
-            $setting->value = input($item);
-            $setting->save();
-        }
-
-        return json(Tools::msg('1', '保存结果', '保存成功'));
+        return $this->saveSettings($list);
     }
 }

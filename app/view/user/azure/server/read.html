@@ -50,9 +50,9 @@
                                 <!-- 虚拟机硬盘 -->
                                 <div id="vm-disk">
                                     <div class="mdui-typo mdui-m-t-2">
-                                        <p>大小：<code>{$vm_details.properties.storageProfile.osDisk.diskSizeGB ?? 'null'} GB</code>
+                                        <p>大小：<code>{$server.disk_size ?? '—'} GB</code>
                                         </p>
-                                        <p>类别：<code>{$vm_details.properties.storageProfile.osDisk.osType}</code></p>
+                                        <p>类别：<code>{$vm_details.properties.storageProfile.osDisk.osType ?? '—'}</code></p>
                                         <p>
                                             类型：<code>{$vm_details.properties.storageProfile.osDisk.managedDisk.storageAccountType ?? 'null'}</code>
                                         </p>
@@ -62,11 +62,12 @@
                                 <!-- 外部v4网络 -->
                                 <div id="public-network-v4">
                                     <div class="mdui-m-t-2">
-                                        代理来源：<select id="proxy_mode" style="height:36px;min-width:320px;border:0;border-bottom:1px solid rgba(0,0,0,.42);background:transparent;outline:none">
+                                        代理来源：<select id="proxy_mode" style="height:36px;width:min(100%,320px);border:0;border-bottom:1px solid rgba(0,0,0,.42);background:transparent;outline:none">
+                                            <option value="account">使用账户代理</option>
                                             <option value="none">不使用代理</option>
                                             <option value="default">使用默认代理池</option>
                                             {volist name="proxies" id="proxy"}
-                                            <option value="pool:{$proxy.id}">{$proxy.name} - [{:strtoupper($proxy.protocol)}{if $proxy.source_type == 'api'} API{/if}] {if $proxy.source_type == 'api'}API{else /}{$proxy.address}:{$proxy.port}{/if}{if $proxy.is_default == 1}（默认）{/if}</option>
+                                            <option value="pool:{$proxy.id}">{$proxy.name} - [{$proxy.protocol|strtoupper}{if $proxy.source_type == 'api'} API{/if}] {if $proxy.source_type == 'api'}API{else /}{$proxy.address}:{$proxy.port}{/if}{if $proxy.is_default == 1}（默认）{/if}</option>
                                             {/volist}
                                         </select>
                                     </div>
@@ -107,30 +108,30 @@
                                 <!-- 内部网络 -->
                                 <div id="private-network">
                                     <div class="mdui-typo mdui-m-t-2">
-                                        <p>名称：<code>{$network_details.name}</code></p>
-                                        <p>地址：<code>{$network_details.properties.ipConfigurations.0.properties.privateIPAddress}</code>
+                                        <p>名称：<code>{$network_details.name ?? '—'}</code></p>
+                                        <p>地址：<code>{$network_details.properties.ipConfigurations.0.properties.privateIPAddress ?? '—'}</code>
                                         </p>
                                         <p>
-                                            类型：<code>{$network_details.properties.ipConfigurations.0.properties.privateIPAllocationMethod}</code>
+                                            类型：<code>{$network_details.properties.ipConfigurations.0.properties.privateIPAllocationMethod ?? '—'}</code>
                                         </p>
                                     </div>
                                 </div>
                                 <!-- 系统镜像 -->
                                 <div id="system-image">
                                     <div class="mdui-typo mdui-m-t-2">
-                                        <p>发布者：<code>{$vm_details.properties.storageProfile.imageReference.publisher}</code>
+                                        <p>发布者：<code>{$vm_details.properties.storageProfile.imageReference.publisher ?? '—'}</code>
                                         </p>
-                                        <p>产品：<code>{$vm_details.properties.storageProfile.imageReference.sku}</code>
+                                        <p>产品：<code>{$vm_details.properties.storageProfile.imageReference.sku ?? '—'}</code>
                                         </p>
-                                        <p>类型：<code>{$vm_details.properties.storageProfile.imageReference.offer}</code>
+                                        <p>类型：<code>{$vm_details.properties.storageProfile.imageReference.offer ?? '—'}</code>
                                         </p>
                                     </div>
                                 </div>
                                 <!-- 虚拟机 -->
                                 <div id="virtual-machine">
                                     <div class="mdui-typo mdui-m-t-2">
-                                        <p>名称：<code>{$vm_details.name}</code></p>
-                                        <p>地域：<code>{$vm_details.location}</code></p>
+                                        <p>名称：<code>{$vm_details.name ?? '—'}</code></p>
+                                        <p>地域：<code>{$vm_details.location ?? '—'}</code></p>
                                         <p>规格：<code>{$server->vm_size}</code></p>
                                     </div>
                                 </div>
@@ -196,7 +197,7 @@
                                 <div class="mdui-m-t-2">
                                     规格：<select id="new_size" class="mdui-select" mdui-select>
                                         {volist name="vm_sizes" id="size"}
-                                        <option value="{$key}">
+                                        <option value="{$key}" {if $key == $server->vm_size}disabled{/if}>
                                             {:str_replace('Standard_', '', $key)} {$size.cpu}C_{$size.memory}G
                                             ({:round($size.cost, 1)} USD /
                                             Month)
@@ -325,92 +326,17 @@
 </div>
 </body>
 
+<script src="/static/js/azure-task.js?v=20261215-2"></script>
 <script>
-    function getProgress() {
-        $.ajax({
-            method: 'GET',
-            url: "/user/progress/" + uuid,
-            dataType: "json",
-            success: function (data) {
-                var width = data.schedule + '%';
-                $('.mdui-progress-determinate').css('width', width);
-                $('#hint').replaceWith("<p id=\"hint\">" + data.current + "</p>");
-            }
-        });
-    }
-
-    function guid() {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-            var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
-            return v.toString(16);
-        });
-    }
-
     function redisk(that) {
-        mdui.confirm('硬盘大小调整过程中需要重新启动虚拟机，请注意保存重要数据。<span style="color: red">调整完成后，公网地址会发生变动，请在服务器列表获取新地址</span>', '调整确认',
-            function () {
-                var id = $(that).data('id');
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                var cycle = setInterval(getProgress, 2000);
-                uuid = guid();
-
-                $.ajax({
-                    method: 'PUT',
-                    url: "/user/server/azure/redisk/" + id,
-                    data: proxyRequestData({
-                        new_disk: $('#new_disk').val(),
-                        task_uuid: uuid,
-                    }),
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        clearInterval(cycle);
-                        mdui.alert(data.content, data.title);
-                        if (data.status == '1') {
-                            setTimeout("window.location = '/user/server/azure'", 1500);
-                        }
-                    },
-                    error: function () {
-                        clearInterval(cycle);
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消"
-            }
-        );
-    };
+        mdui.confirm('扩容系统盘不可缩回，可能增加费用。实例将解除分配，只有原先运行的实例会尝试恢复运行。动态公网地址可能变化，请先备份数据。', '扩容确认',
+            function () { runAzureTask(that, 'redisk', 'PUT', {new_disk: $('#new_disk').val()}); });
+    }
 
     function resize(that) {
-        mdui.confirm('规格调整过程中需要重新启动虚拟机，请注意保存重要数据', '调整确认',
-            function () {
-                var id = $(that).data('id');
-                var load = new mdui.alert('<div class=\"mdui-progress\"><div class=\"mdui-progress-indeterminate\"></div></div>', '进行中');
-                $.ajax({
-                    method: 'PUT',
-                    url: "/user/server/azure/resize/" + id,
-                    data: proxyRequestData({
-                        new_size: $('#new_size').val(),
-                    }),
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        mdui.alert(data.content, data.title);
-                        if (data.status == '1') {
-                            setTimeout("window.location = '/user/server/azure'", 1500);
-                        }
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消"
-            }
-        );
-    };
+        mdui.confirm('调整规格可能重启实例并改变费用，请先保存重要数据。', '变配确认',
+            function () { runAzureTask(that, 'resize', 'PUT', {new_size: $('#new_size').val()}, false); });
+    }
 
     function apply(that) {
         mdui.confirm('确认使用此流量控制规则么', '应用确认',
@@ -418,13 +344,14 @@
                 var uuid = $(that).data('id');
                 $.ajax({
                     method: 'PUT',
+                    headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
                     url: "/user/server/azure/rule/" + uuid,
                     data: {
                         traffic_rule: $('#traffic_rule').val(),
                     },
                     dataType: "json",
                     success: function (data) {
-                        mdui.alert(data.content, data.title);
+                        mdui.alert($('<div>').text(data.content || '').html(), $('<div>').text(data.title || '').html());
                         if (data.status == '1') {
                             setTimeout("window.location = '/user/server/azure'", 1500);
                         }
@@ -439,89 +366,8 @@
         );
     };
 
-    $("#new_tier").prop('value', '{$vm_disk_tier}');
-    $("#traffic_rule").prop('value', '{$server->rule}');
-    $("#new_size option[value='{$server->vm_size}']").attr('disabled', 'disabled');
+    $("#traffic_rule").prop('value', '{:intval($server->rule)}');
 
-    function proxyRequestData(extra) {
-        var mode = $('#proxy_mode').val() || 'none';
-        var data = extra || {};
-        data.proxy_mode = mode;
-        data.proxy_id = mode.indexOf('pool:') === 0 ? mode.replace('pool:', '') : 0;
-        return data;
-    }
-
-    function changeIpv4(that) {
-        let id = $(that).data('id');
-        mdui.confirm('将创建新的公网 IPv4 并替换当前主 IPv4，旧公网 IPv4 会在解绑后删除。', '更换确认',
-            function () {
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                uuid = guid();
-
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/server/azure/change/" + id,
-                    data: proxyRequestData({
-                        task_uuid: uuid,
-                    }),
-                    dataType: "json",
-                    beforeSend: function () {
-                        setInterval(getProgress, 1000)
-                    },
-                    success: function (data) {
-                        load.close();
-                        if (data.status == '0') {
-                            mdui.alert(data.content, data.title);
-                        } else {
-                            mdui.alert(data.content, data.title);
-                            setTimeout("window.location = '/user/server/azure'", 1500);
-                        }
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消",
-            }
-        );
-    };
-
-    function addIpv4(that) {
-        let id = $(that).data('id');
-        mdui.confirm('将为虚拟机增加一个额外的公网 IPv4 地址', '增加确认',
-            function () {
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                uuid = guid();
-
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/server/azure/addipv4/" + id,
-                    data: proxyRequestData({
-                        task_uuid: uuid,
-                    }),
-                    dataType: "json",
-                    beforeSend: function () {
-                        setInterval(getProgress, 1000)
-                    },
-                    success: function (data) {
-                        load.close();
-                        if (data.status == '0') {
-                            mdui.alert(data.content, data.title);
-                        } else {
-                            mdui.alert(data.content, data.title);
-                            setTimeout("window.location = '/user/server/azure'", 1500);
-                        }
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消",
-            }
-        );
-    };
 </script>
 {include file="../app/view/user/footer.html" /}
 

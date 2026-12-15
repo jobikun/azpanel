@@ -1,0 +1,13 @@
+{include file="../app/view/user/header.html" title="云平台" /}
+<link href="/static/css/cloud.css?v=20261215-2" rel="stylesheet">
+<link href="/static/css/cloud-create.css?v=20261215-2" rel="stylesheet">
+<link href="/static/css/cloud-insights.css?v=20261215-2" rel="stylesheet">
+<link href="/static/css/cloud-firewall.css?v=20261215-2" rel="stylesheet">
+<main class="az-main cloud-panel" id="workspace">
+    <div id="cloud-heading"></div>
+    <div id="cloud-content" aria-live="polite">正在加载控制台…</div>
+</main>
+<script type="application/json" id="cloud-options">{$cloud_options|raw}</script>
+<script type="module" src="/static/js/cloud/app.js?v=20261215-2"></script>
+{include file="../app/view/user/footer.html" /}
+</body></html>

@@ -7,6 +7,7 @@ use app\controller\AzureApi;
 use app\controller\AzureList;
 use app\controller\Tools;
 use app\model\Azure;
+use app\service\AzureVmOptions;
 use app\model\AzureServer;
 use app\model\AzureServerResize;
 use app\model\Config;
@@ -19,50 +20,35 @@ use Carbon\Carbon;
 use think\facade\View;
 use think\helper\Str;
 
-class UserAzureServer extends UserBase
+class UserAzureServer extends VmBase
 {
     public function index()
     {
-        $servers = AzureServer::where('user_id', session('user_id'))
-            ->order('id', 'desc')
-            ->select();
-
-        foreach ($servers as $server) {
-            // 刷新服务器状态
-            if ($server->status === 'PowerState/starting' || $server->status === 'PowerState/stopping') {
-                try {
-                    $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
-                    $vm_status = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
-                    $server->status = $vm_status['statuses']['1']['code'] ?? 'null';
-                    $server->save();
-                } catch (\Exception $e) {
-                    // 账号绑定代理不可用时不阻断列表页渲染。
+        $user = session('user_id');
+        $rows = AzureServer::where('user_id', $user)->order('id', 'desc')
+            ->field('id,account_id,account_email,name,user_remark,status,location,vm_size,vm_id,resource_group,ip_address,ipv6_address,os_offer,os_sku,disk_size,updated_at,network_details')
+            ->select()->toArray();
+        foreach ($rows as &$row) {
+            $addresses = [];
+            $network = json_decode((string) $row['network_details'], true);
+            foreach ($network['properties']['ipConfigurations'] ?? [] as $config) {
+                $address = $config['properties']['publicIPAddress']['properties']['ipAddress'] ?? null;
+                if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                    $addresses[] = $address;
+                } elseif (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                    $row['ipv6_address'] = $address;
                 }
             }
-
-            // 从 network_details 提取所有公网 IPv4 地址
-            $all_ips = [];
-            $net_details = json_decode($server->network_details, true);
-            if ($net_details && isset($net_details['properties']['ipConfigurations'])) {
-                foreach ($net_details['properties']['ipConfigurations'] as $ip_config) {
-                    if (isset($ip_config['properties']['publicIPAddress']['properties']['ipAddress'])) {
-                        $all_ips[] = $ip_config['properties']['publicIPAddress']['properties']['ipAddress'];
-                    }
-                }
-            }
-            $server->ip_addresses = !empty($all_ips) ? implode("\n", $all_ips) : $server->ip_address;
+            $row['addresses'] = array_values(array_unique(array_filter(array_merge([$row['ip_address']], $addresses))));
+            unset($row['network_details']);
         }
-
-        View::assign([
-            'servers' => $servers,
-            'count' => $servers->count(),
-            'sizes' => AzureList::sizes(),
-            'locations' => AzureList::locations(),
-            'resolv_sync' => Config::obtain('resolv_sync'),
-            'ali_whitelist' => Config::obtain('ali_whitelist'),
-            'proxies' => $this->getProxies(),
+        unset($row);
+        return $this->workspace('azure', [
+            'accounts' => Azure::where('user_id', $user)->field('id,az_email as email')->order('id', 'desc')->select()->toArray(),
+            'servers' => $rows,
+            'can_sync' => Config::obtain('resolv_sync') && (int) $user === (int) Config::obtain('ali_whitelist'),
+            'proxies' => UserProxy::where('user_id', $user)->where('enabled', 1)->field('id,name')->select()->toArray(),
         ]);
-        return View::fetch('../app/view/user/azure/server/index.html');
     }
 
     public function create()
@@ -79,7 +65,7 @@ class UserAzureServer extends UserBase
 
         $designated_id = (int) input('id');
         if ($designated_id !== 0) {
-            $designated_account = Azure::where('user_id', session('user_id'))->find($designated_id);
+            $designated_account = Azure::where('user_id', session('user_id'))->where('az_sub_status', 'Enabled')->find($designated_id);
             if ($designated_account === null) {
                 return View::fetch('../app/view/user/reject.html');
             }
@@ -91,6 +77,7 @@ class UserAzureServer extends UserBase
         if (!is_array($personalise)) {
             $personalise = json_decode(AzureList::defaultPersonalise(), true);
         }
+        unset($personalise['vm_default_credentials']);
         if (($personalise['vm_size'] ?? '') === '' || ($personalise['vm_size'] ?? '') === 'Standard_B2s') {
             $personalise['vm_size'] = 'Standard_D2s_v3';
         }
@@ -100,8 +87,7 @@ class UserAzureServer extends UserBase
             'accounts' => $accounts,
             'personalise' => $personalise,
             'traffic_rules' => $traffic_rules,
-            'sizes' => AzureList::commonSizes(),
-            'images' => AzureList::commonImages(),
+            'images' => AzureList::images(),
             'disk_sizes' => AzureList::diskSizes(),
             'locations' => AzureList::locations(),
             'proxies' => $this->getProxies(),
@@ -115,7 +101,14 @@ class UserAzureServer extends UserBase
             ->where('vm_id', $uuid)
             ->find();
 
-        $server->rule = input('traffic_rule/s');
+        if (!$server) {
+            return json(Tools::msg('0', '保存失败', '服务器未找到'));
+        }
+        $rule = input('traffic_rule/d', 0);
+        if ($rule && !ControlRule::where('user_id', session('user_id'))->find($rule)) {
+            return json(Tools::msg('0', '保存失败', '流量规则不可用'));
+        }
+        $server->rule = $rule;
         $server->save();
         return json(Tools::msg('1', '保存结果', '保存成功'));
     }
@@ -143,6 +136,10 @@ class UserAzureServer extends UserBase
 
     public function save()
     {
+        $csrf = session('cloud_csrf');
+        if (!$this->request->isPost() || !$csrf || !hash_equals($csrf, (string) $this->request->header('X-Cloud-Csrf', ''))) {
+            return json(Tools::msg('0', '创建失败', '页面已过期，请刷新重试'), 403);
+        }
         $vm_name = input('vm_name/s');
         $vm_remark = input('vm_remark/s');
         $vm_user = input('vm_user/s');
@@ -152,7 +149,6 @@ class UserAzureServer extends UserBase
         $vm_size = input('vm_size/s');
         $vm_image = input('vm_image/s');
         $task_uuid = input('task_uuid/s');
-        //$vm_number       = (int) input('vm_number/s');
         $vm_account = (int) input('vm_account/s');
         $vm_disk_size = (int) input('vm_disk_size/s');
         $vm_ssh_key = (int) input('vm_ssh_key/s');
@@ -164,13 +160,40 @@ class UserAzureServer extends UserBase
         $nyanpass_url = trim((string) input('nyanpass_url/s'));
 
         // 创建账户检查
-        if ($vm_account === '') {
+        if ($vm_account <= 0) {
             return json(Tools::msg('0', '创建失败', '你还没有添加账户'));
         }
 
-        $account = Azure::find($vm_account);
-        if ($account->user_id !== (int) session('user_id')) {
-            return json(Tools::msg('0', '创建失败', '你不是此账户的持有者'));
+        $account = Azure::where('user_id', session('user_id'))->where('az_sub_status', 'Enabled')->find($vm_account);
+        if (!$account) {
+            return json(Tools::msg('0', '创建失败', '账户不可用，请同步订阅后再试'));
+        }
+        if (!isset(AzureList::locations()[$vm_location]) || !preg_match('/^Standard_[a-z0-9_-]+$/iD', $vm_size)
+            || !in_array((string) $vm_disk_size, AzureList::diskSizes(), true)) {
+            return json(Tools::msg('0', '创建失败', '请选择有效的地区、规格和系统盘容量'));
+        }
+        $windows = str_starts_with($vm_image, 'Win');
+        try {
+            $options = new AzureVmOptions($this->request->post(), $windows);
+        } catch (\InvalidArgumentException $e) {
+            return json(Tools::msg('0', '创建失败', $e->getMessage()));
+        }
+        $publicKey = null;
+        if ($vm_ssh_key !== 0) {
+            $key = SshKey::where('user_id', session('user_id'))->find($vm_ssh_key);
+            if (!$key || !$key->public_key || $windows) {
+                return json(Tools::msg('0', '创建失败', '请为 Linux 选择当前账户的 SSH 公钥，Windows 请使用密码'));
+            }
+            $publicKey = $key->public_key;
+        } elseif (input('vm_use_default/s') === '1') {
+            $settings = json_decode(User::where('id', session('user_id'))->value('personalise'), true);
+            $vm_passwd = $settings['vm_default_credentials'] ?? '';
+        }
+        if ($vm_traffic_rule && !ControlRule::where('user_id', session('user_id'))->find($vm_traffic_rule)) {
+            return json(Tools::msg('0', '创建失败', '流控规则不可用，请重新选择'));
+        }
+        if ($windows && ($nyanpass_enable || trim((string) $vm_script) !== '')) {
+            return json(Tools::msg('0', '创建失败', 'Windows 暂不支持 Linux 初始化脚本'));
         }
 
         // 虚拟机用户名与密码检查
@@ -179,13 +202,13 @@ class UserAzureServer extends UserBase
             return json(Tools::msg('0', '创建失败', '用户名只允许使用大小写字母与数字的组合，且不能使用常见用户名'));
         }
 
+        $vm_passwd = (string) $vm_passwd;
         $uppercase = preg_match('@[A-Z]@', $vm_passwd);
         $lowercase = preg_match('@[a-z]@', $vm_passwd);
         $number = preg_match('@[0-9]@', $vm_passwd);
-        // $symbol    = preg_match('@[^\w]@', $vm_passwd);
 
-        if (!$uppercase || !$lowercase || !$number || strlen($vm_passwd) < 12 || strlen($vm_passwd) > 72) {
-            return json(Tools::msg('0', '创建失败', '密码不符合要求，请阅读使用说明'));
+        if (!$vm_ssh_key && (!$uppercase || !$lowercase || !$number || strlen($vm_passwd) < 12 || strlen($vm_passwd) > 72)) {
+            return json(Tools::msg('0', '创建失败', '密码需 12–72 位，包含大小写字母和数字'));
         }
 
         if ($vm_remark === '') {
@@ -193,12 +216,12 @@ class UserAzureServer extends UserBase
         }
 
         // 虚拟机名称与备注检查
-        $names = explode(',', $vm_name);
-        $remarks = explode(',', $vm_remark);
+        $names = array_map('trim', explode(',', $vm_name));
+        $remarks = array_map('trim', explode(',', $vm_remark));
 
         $vm_number = count($names);
-        if (count($names) !== $vm_number || count($remarks) !== $vm_number || count($names) !== count($remarks)) {
-            return json(Tools::msg('0', '创建失败', '请检查创建数量、备注和虚拟机名称是否正确分隔'));
+        if (count(array_unique(array_map('strtolower', $names))) !== $vm_number || count($remarks) !== $vm_number) {
+            return json(Tools::msg('0', '创建失败', '名称不可重复，备注数量须与名称一致'));
         }
 
         // 虚拟机名称检查
@@ -207,16 +230,11 @@ class UserAzureServer extends UserBase
                 return json(Tools::msg('0', '创建失败', '虚拟机名称不能为空'));
             }
 
-            if (!preg_match('/^[a-zA-Z0-9]+$/', $name)) {
-                return json(Tools::msg('0', '创建失败', '虚拟机名称只允许使用大小写字母与数字的组合'));
+            if (!preg_match('/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,62}[a-zA-Z0-9])?$/D', $name)) {
+                return json(Tools::msg('0', '创建失败', '名称最多 64 位，首尾为字母或数字，中间可含连字符'));
             }
-
-            if (strlen($name) > 64) {
-                return json(Tools::msg('0', '创建失败', 'Linux 虚拟机名称长度不能超过 64 个字符'));
-            }
-
-            if (Str::contains($vm_image, 'Win') && strlen($name) > 15 || is_numeric($name)) {
-                return json(Tools::msg('0', '创建失败', 'Windows 虚拟机名称长度不能超过 15 个字符，且不能是纯数字'));
+            if ($windows && (strlen($name) > 15 || ctype_digit($name))) {
+                return json(Tools::msg('0', '创建失败', 'Windows 名称最多 15 位，且不能为纯数字'));
             }
         }
 
@@ -238,21 +256,11 @@ class UserAzureServer extends UserBase
         }
 
         // 其他项目检查
-        $vm_script = $vm_script === '' ? null : base64_encode($vm_script);
-
-        $images = AzureList::images();
-        if ($vm_image === '' || !isset($images[$vm_image])) {
-            $fallback_images = AzureList::commonImages();
-            if (empty($fallback_images)) {
-                $fallback_images = $images;
-            }
-
-            foreach ($fallback_images as $image_key => $image_value) {
-                $vm_image = (string) $image_key;
-                break;
-            }
+        if (strlen((string) $vm_script) > 65535) {
+            return json(Tools::msg('0', '创建失败', '自定义脚本超过 65535 字节'));
         }
-
+        $vm_script = empty($vm_script) ? null : base64_encode($vm_script);
+        $images = AzureList::images();
         if ($vm_image === '' || !isset($images[$vm_image])) {
             return json(Tools::msg('0', '创建失败', '请选择有效的系统镜像'));
         }
@@ -280,18 +288,17 @@ class UserAzureServer extends UserBase
                 'image' => $vm_image,
                 'location' => $vm_location,
                 'size' => $vm_size,
-                'script' => $vm_script,
+                'has_script' => $vm_script !== null,
                 'ipv6' => $create_ipv6,
             ],
         ];
 
-        /* if (session('user_id') !== 1) {
-        return json(Tools::msg('0', '创建失败', '维护中'));
-        } */
-
         // 创建http会话：默认(account/未传)跟随账号绑定代理，页面显式选择其他来源时以选择为准
         try {
             $proxy_mode = trim((string) input('proxy_mode/s', ''));
+            if ($proxy_mode === 'manual' && !trim((string) input('socks5_address/s'))) {
+                throw new \InvalidArgumentException('请填写手动代理地址');
+            }
             if ($proxy_mode === '' || $proxy_mode === 'account') {
                 $proxy_url = ProxyController::getProxyUrlForAccount($account);
                 $proxy_label = ProxyController::getProxyLabelForAccount($account);
@@ -309,16 +316,42 @@ class UserAzureServer extends UserBase
             'enabled' => $proxy_url !== null,
         ];
 
-        // 初始化创建任务
-        $progress = 0;
-        $steps = ($vm_number * 7) + 6;
         $task_id = UserTask::create(session('user_id'), '创建虚拟机', $params, $task_uuid);
-        UserTask::update($task_id, 0, 'Proxy for this create: ' . $proxy_label);
+        UserTask::update($task_id, 0, '请求代理：' . $proxy_label);
 
-        if ($create_ipv6) {
-            $steps += 1; // 多了创建ipv6地址的任务
+        // Never put credentials, scripts or user-provided tags in task history.
+        $vm_config = [
+            'vm_size' => $vm_size,
+            'vm_disk_size' => $vm_disk_size,
+            'vm_user' => $vm_user,
+            'vm_passwd' => $vm_passwd,
+            'vm_script' => $vm_script,
+            'vm_ssh_key' => $vm_ssh_key,
+            'vm_public_key' => $publicKey,
+            'options' => $options,
+        ];
+        $submitted = [];
+        try {
+            return $this->provision($task_id, $account, $client, $vm_config, $names, $remarks,
+                $vm_location, $vm_image, $vm_traffic_rule, $create_ipv6, $create_check, $submitted);
+        } catch (\Throwable $e) {
+            $message = self::exceptionMessage($e) . ' 请先核对资源组，未完成部署的磁盘和公网 IP 可能继续计费。';
+            if ($submitted) {
+                $message = '已提交 ' . implode('、', array_keys($submitted)) . '。请同步并核对云端状态，避免重复创建。' . $message;
+            }
+            UserTask::end($task_id, true, ['msg' => $message]);
+            return json(Tools::msg('0', '创建失败', $message));
         }
+    }
 
+    private function provision($task_id, $account, $client, array $vm_config, array $names, array $remarks,
+        string $vm_location, string $vm_image, int $vm_traffic_rule, bool $create_ipv6, int $create_check, array &$submitted)
+    {
+        $options = $vm_config['options'];
+        $vm_size = $vm_config['vm_size'];
+        $vm_number = count($names);
+        $progress = 0;
+        $steps = $vm_number * ($create_ipv6 ? 8 : 7) + 6;
         if ($account->reg_capacity === 0) {
             ++$steps;
             UserTask::update($task_id, (++$progress / $steps), '正在注册 Microsoft.Capacity');
@@ -339,10 +372,11 @@ class UserAzureServer extends UserBase
         try {
             $sub_info = AzureApi::getAzureSubscription($account->id, $client); // array
         } catch (\Exception $e) {
-            UserTask::end($task_id, true, self::exceptionMessage($e));
+            UserTask::end($task_id, true, ['msg' => self::exceptionMessage($e)]);
             return json(Tools::msg('0', '创建失败', self::exceptionMessage($e)));
         }
-        if ($sub_info['value']['0']['state'] !== 'Enabled') {
+        $subscription = UserAzure::findAzureSubscription($sub_info, $account->az_sub_id);
+        if (($subscription['state'] ?? null) !== 'Enabled') {
             UserTask::end($task_id, true, json_encode(
                 ['msg' => 'This subscription is disabled and therefore marked as read only.']
             ), true);
@@ -353,9 +387,12 @@ class UserAzureServer extends UserBase
         $limits = AzureApi::getResourceSkusList($client, $account, $vm_location);
         $size_family = null;
         $single_size_core = (int) (AzureList::sizes()[$vm_size]['cpu'] ?? 1);
+        $matched = false;
         foreach ($limits['value'] as $limit) {
-            if ($limit['name'] === $vm_size) {
-                if ($create_check === 1 && self::hasSkuRestrictionForLocation($limit, $vm_location)) {
+            if ($limit['name'] === $vm_size && $limit['resourceType'] === 'virtualMachines') {
+                $matched = true;
+                $options->checkSku($limit);
+                if (self::hasSkuRestrictionForLocation($limit, $vm_location)) {
                     $message = $vm_size . ' 当前在 ' . $vm_location . ' 不可用，请换一个规格或地区。Azure 原因：' . self::skuRestrictionMessage($limit);
                     UserTask::end($task_id, true, json_encode(['msg' => $message]), true);
                     return json(Tools::msg('0', '创建失败', $message));
@@ -365,19 +402,19 @@ class UserAzureServer extends UserBase
                         $single_size_core = (int) $capability['value'];
                     }
                 }
-                if ((Str::contains($image_info['sku'], 'gen2') || Str::contains($image_info['sku'], 'g2'))
-                    && !self::supportsHyperVGeneration($limit, 'V2')
-                ) {
-                    UserTask::end($task_id, true, json_encode(
-                        ['msg' => 'The virtual machine model is not compatible with the image.']
-                    ), true);
-                    return json(Tools::msg('0', '创建失败', '此规格虚拟机不支持 Gen2 镜像，请重新加载并选择常用可用规格'));
+                $generation = self::imageGeneration($vm_image);
+                if (!self::supportsHyperVGeneration($limit, $generation)) {
+                    throw new \InvalidArgumentException('此规格与镜像代系不兼容，请重新加载规格');
                 }
                 $size_family = $limit['family'] ?? null;
             }
         }
 
-        // 同名资源组允许复用；只有 Azure 中已存在同名虚拟机时才阻断。
+        if (!$matched) {
+            throw new \InvalidArgumentException('没有找到所选规格，请重新加载地区可用列表');
+        }
+
+        // Existing resource groups can be reused, but VM and dedicated network resources cannot.
         UserTask::update($task_id, (++$progress / $steps), '正在检查同名虚拟机');
         $virtual_machines = AzureApi::readAzureVirtualMachinesList($account->id, $account->az_sub_id, $client);
         foreach ($virtual_machines as $virtual_machine) {
@@ -425,8 +462,6 @@ class UserAzureServer extends UserBase
             }
         }
 
-        // return json(Tools::msg('0', '检查结果', '检查完成'));
-
         foreach ($names as $vm_name) {
             // default value
             $ipv6 = false;
@@ -438,168 +473,165 @@ class UserAzureServer extends UserBase
             $vm_resource_group_name = $vm_name . '_group';
             $vm_virtual_network_name = $vm_name . '_vnet';
 
-            $vm_config = [
-                'vm_size' => $vm_size,
-                'vm_disk_size' => $vm_disk_size,
-                'vm_user' => $vm_user,
-                'vm_passwd' => $vm_passwd,
-                'vm_script' => $vm_script,
-                'vm_ssh_key' => $vm_ssh_key,
-            ];
+            // 创建资源组
+            sleep(1);
+            UserTask::update($task_id, (++$progress / $steps), '创建或复用资源组 ' . $vm_resource_group_name);
+            AzureApi::createAzureResourceGroup(
+                $client,
+                $account,
+                $vm_resource_group_name,
+                $vm_location
+            );
 
-            try {
-                // 创建资源组
-                sleep(1);
-                UserTask::update($task_id, (++$progress / $steps), '创建或复用资源组 ' . $vm_resource_group_name);
-                AzureApi::createAzureResourceGroup(
-                    $client,
-                    $account,
-                    $vm_resource_group_name,
-                    $vm_location
-                );
-
-                // 创建网络安全组
-                UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用网络安全组');
-                sleep(2);
-                $security_group_id = AzureApi::createNetworkSecurityGroups(
-                    $client,
-                    $account,
-                    $vm_resource_group_name,
-                    $vm_location,
-                    $security_group_name
-                );
-
-                // 创建公网ipv4地址
-                sleep(2);
-                UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用 ipv4 地址');
-                $ipv4 = AzureApi::createAzurePublicNetworkIpv4(
-                    $client,
-                    $account,
-                    $vm_ipv4_name,
-                    $vm_resource_group_name,
-                    $vm_location,
-                    true
-                );
-
-                if ($create_ipv6) {
-                    // 创建公网ipv6地址
-                    UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用 ipv6 地址');
-                    sleep(2);
-                    $ipv6 = AzureApi::createAzurePublicNetworkIpv6(
-                        $client,
-                        $account,
-                        $vm_ipv6_name,
-                        $vm_resource_group_name,
-                        $vm_location
-                    );
-                }
-
-                // 创建虚拟网络
-                UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用虚拟网络');
-                AzureApi::createAzureVirtualNetwork(
-                    $client,
-                    $account,
-                    $vm_virtual_network_name,
-                    $vm_resource_group_name,
-                    $vm_location,
-                    $create_ipv6
-                );
-
-                // 创建子网
-                sleep(3);
-                UserTask::update($task_id, (++$progress / $steps), '在虚拟网络 ' . $vm_virtual_network_name . ' 中创建或复用子网');
-                $subnets = AzureApi::createAzureVirtualNetworkSubnets(
-                    $client,
-                    $account,
-                    $vm_virtual_network_name,
-                    $vm_resource_group_name,
-                    $vm_location,
-                    $create_ipv6
-                );
-
-                // 创建网络接口
-                sleep(6);
-                UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用网络接口');
-                $interfaces = AzureApi::createAzureVirtualNetworkInterfaces(
-                    $client,
-                    $account,
-                    $vm_name,
-                    $ipv4,
-                    $ipv6,
-                    $subnets,
-                    $vm_location,
-                    $vm_size,
-                    $create_ipv6,
-                    $security_group_id
-                );
-
-                // 创建虚拟机
-                sleep(2);
-                UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建虚拟机');
-                $vm_url = AzureApi::createAzureVm(
-                    $client,
-                    $account,
-                    $vm_name,
-                    $vm_config,
-                    $vm_image,
-                    $interfaces,
-                    $vm_location
-                );
-            } catch (\Exception $e) {
-                $error = self::exceptionMessage($e);
-                UserTask::end($task_id, true, $error);
-                return json(Tools::msg('0', '创建失败', $error));
-            }
-        }
-
-        UserTask::update($task_id, (++$progress / $steps), '等待创建完成');
-
-        // 直到最后一个创建的虚拟机运行状态变为 running 再将所创建的虚拟机加入到列表中
-        $count = 0;
-        do {
+            // 创建网络安全组
+            UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用网络安全组');
             sleep(2);
-            ++$count;
-            $vm_status = AzureApi::getAzureVirtualMachineStatus($account->id, $vm_url, $client);
-            $status = $vm_status['statuses']['1']['code'] ?? 'null';
-        } while ($status !== 'PowerState/running' && $count < 120);
+            $security_group_id = AzureApi::createNetworkSecurityGroups(
+                $client,
+                $account,
+                $vm_resource_group_name,
+                $vm_location,
+                $security_group_name,
+                $options
+            );
 
-        // 加载到虚拟机列表
-        AzureApi::getAzureVirtualMachines($account->id, $client);
+            // 创建虚拟网络
+            UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建或复用虚拟网络');
+            AzureApi::createAzureVirtualNetwork(
+                $client,
+                $account,
+                $vm_virtual_network_name,
+                $vm_resource_group_name,
+                $vm_location,
+                $create_ipv6
+            );
 
-        // 同步解析
-        if ((int) session('user_id') === (int) Config::obtain('ali_whitelist')) {
-            if (Config::obtain('sync_immediately_after_creation')) {
-                foreach ($names as $vm_name) {
-                    $server = AzureServer::where('user_id', session('user_id'))
-                        ->where('name', $vm_name)
-                        ->order('id', 'desc')
-                        ->limit(1)
-                        ->find();
-                    try {
-                        Ali::createOrUpdate($server->name, $server->ip_address);
-                    } catch (\Exception $e) {
-                        // ...
-                    }
+            // 创建子网
+            sleep(3);
+            UserTask::update($task_id, (++$progress / $steps), '在虚拟网络 ' . $vm_virtual_network_name . ' 中创建或复用子网');
+            $subnets = AzureApi::createAzureVirtualNetworkSubnets(
+                $client,
+                $account,
+                $vm_virtual_network_name,
+                $vm_resource_group_name,
+                $vm_location,
+                $create_ipv6
+            );
+
+            // Existing resources must never be marked for automatic deletion with a new VM.
+            AzureApi::checkVmNetworkNames($client, $account, $vm_name, $create_ipv6);
+            // 创建公网ipv4地址
+            sleep(2);
+            UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建专用 IPv4 地址');
+            $ipv4 = AzureApi::createAzurePublicNetworkIpv4(
+                $client,
+                $account,
+                $vm_ipv4_name,
+                $vm_resource_group_name,
+                $vm_location,
+                true
+            );
+
+            if ($create_ipv6) {
+                // 创建公网ipv6地址
+                UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建专用 IPv6 地址');
+                sleep(2);
+                $ipv6 = AzureApi::createAzurePublicNetworkIpv6(
+                    $client,
+                    $account,
+                    $vm_ipv6_name,
+                    $vm_resource_group_name,
+                    $vm_location
+                );
+            }
+
+            // 创建网络接口
+            sleep(6);
+            UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建专用网络接口');
+            $interfaces = AzureApi::createAzureVirtualNetworkInterfaces(
+                $client,
+                $account,
+                $vm_name,
+                $ipv4,
+                $ipv6,
+                $subnets,
+                $vm_location,
+                $vm_size,
+                $create_ipv6,
+                $security_group_id
+            );
+
+            // 创建虚拟机
+            sleep(2);
+            UserTask::update($task_id, (++$progress / $steps), '在资源组 ' . $vm_resource_group_name . ' 中创建虚拟机');
+            $vm_url = AzureApi::createAzureVm(
+                $client,
+                $account,
+                $vm_name,
+                $vm_config,
+                $vm_image,
+                $interfaces,
+                $vm_location
+            );
+            $submitted[$vm_name] = $vm_url;
+        }
+
+        UserTask::update($task_id, (++$progress / $steps), '等待所有虚拟机启动');
+        $pending = $submitted;
+        $deadline = time() + 240;
+        while ($pending && time() < $deadline) {
+            sleep(3);
+            foreach ($pending as $name => $url) {
+                $status = AzureApi::getAzureVirtualMachineStatus($account->id, $url, $client);
+                if (self::provisioningFailed($status)) {
+                    throw new \RuntimeException($name . ' 部署失败，请检查 Azure 活动日志');
+                }
+                if (AzureApi::powerState($status) === 'PowerState/running') {
+                    unset($pending[$name]);
                 }
             }
         }
+        AzureApi::getAzureVirtualMachines($account->id, $client);
+        if ($pending) {
+            throw new \RuntimeException('尚未确认启动的实例：' . implode('、', array_keys($pending)));
+        }
 
-        // 将设置的备注应用
-        $pointer = 0;
-        foreach ($names as $name) {
+        $syncDns = (int) session('user_id') === (int) Config::obtain('ali_whitelist')
+            && Config::obtain('sync_immediately_after_creation');
+        foreach ($names as $index => $name) {
             $server = AzureServer::where('user_id', session('user_id'))
+                ->where('account_id', $account->id)
+                ->where('resource_group', $name . '_group')
                 ->where('name', $name)
                 ->order('id', 'desc')
-                ->limit(1)
                 ->find();
-            $server->user_remark = $remarks[$pointer];
+            if (!$server) {
+                throw new \RuntimeException($name . ' 尚未同步到本地列表');
+            }
+            $server->user_remark = $remarks[$index];
             $server->rule = $vm_traffic_rule;
             $server->save();
-            $pointer += 1;
+            if ($syncDns) {
+                try {
+                    Ali::createOrUpdate($server->name, $server->ip_address);
+                } catch (\Exception $e) {
+                    UserTask::update($task_id, $progress / $steps, $name . ' DNS 同步失败');
+                }
+            }
         }
 
         UserTask::end($task_id, false);
         return json(Tools::msg('1', '创建结果', '创建成功'));
+    }
+
+    private static function provisioningFailed(array $view): bool
+    {
+        foreach ($view['statuses'] ?? [] as $status) {
+            if (preg_match('~^ProvisioningState/(?:failed|cancelled|canceled)(?:/|$)~iD', $status['code'] ?? '')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public function read($id)
@@ -672,158 +704,164 @@ class UserAzureServer extends UserBase
         return View::fetch('../app/view/user/azure/server/read.html');
     }
 
+    private static function ownedVm($uuid)
+    {
+        return AzureServer::where('user_id', session('user_id'))->where('vm_id', $uuid)->find();
+    }
+
     public function delete($uuid)
     {
-        AzureServer::where('vm_id', $uuid)->delete();
-
-        return json(Tools::msg('1', '移出结果', '移出成功'));
+        $server = self::ownedVm($uuid);
+        if (!$server) {
+            return json(Tools::msg('0', '移出失败', '服务器未找到'));
+        }
+        $server->delete();
+        return json(Tools::msg('1', '移出结果', '已移出本地列表，云端实例仍然保留'));
     }
 
     public function destroy($uuid)
     {
-        $server = AzureServer::where('vm_id', $uuid)->find();
-
+        $server = self::ownedVm($uuid);
+        if (!$server || !$server->name || $server->name !== input('confirm/s', '')) {
+            return json(Tools::msg('0', '删除失败', '请核对账户和虚拟机名称'));
+        }
         try {
             $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
-            AzureApi::deleteAzureResourcesGroup($server->account_id, $server->at_subscription_id, $server->resource_group, $client);
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '销毁失败', $e->getMessage()));
+            AzureApi::deleteVirtualMachine($server, $client);
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '删除失败', '请检查云端资源状态、代理及删除权限'));
         }
-
-        $server->delete();
-
-        return json(Tools::msg('1', '销毁结果', '已销毁此虚拟机'));
+        $server->status = 'PowerState/deleting';
+        $server->save();
+        return json(Tools::msg('1', '删除请求已提交', '请刷新状态确认云端删除结果，保留的关联资源可能继续计费'));
     }
 
     public function remark($uuid)
     {
-        $remark = input('remark/s');
-        if ($remark === '') {
-            return json(Tools::msg('0', '修改结果', '备注不能为空'));
+        $server = self::ownedVm($uuid);
+        $remark = trim(input('remark/s', ''));
+        if (!$server || mb_strlen($remark) > 1000) {
+            return json(Tools::msg('0', '修改失败', '服务器不存在或备注超过 1000 字'));
         }
-
-        $server = AzureServer::where('vm_id', $uuid)->find();
         $server->user_remark = $remark;
         $server->save();
-
-        return json(Tools::msg('1', '修改结果', '修改成功'));
+        return json(Tools::msg('1', '修改结果', '备注已保存'));
     }
 
-    /**
-     * 按服务器所属账号绑定的代理解析代理 URL。
-     */
     private static function proxyUrlForServer($server): ?string
     {
-        $account = Azure::find($server->account_id);
+        $account = Azure::where('user_id', session('user_id'))->find($server->account_id);
+        if (!$account) {
+            throw new \InvalidArgumentException('关联账户不可用');
+        }
+        $mode = input('proxy_mode/s', 'account');
+        if (!request()->isGet() && preg_match('/^(none|default|pool:[1-9]\d*)$/D', $mode)) {
+            return ProxyController::getProxyUrlFromInputOrDefault();
+        }
         return ProxyController::getProxyUrlForAccount($account);
+    }
+
+    private static function recordSizeChange(AzureServer $server, string $before, string $after): void
+    {
+        $log = new AzureServerResize();
+        $log->user_id = session('user_id');
+        $log->vm_id = $server->vm_id;
+        $log->before_size = $before;
+        $log->after_size = $after;
+        $log->created_at = time();
+        $log->save();
     }
 
     public function resize($uuid)
     {
-        $new_size = input('new_size/s');
-        $server = AzureServer::where('user_id', session('user_id'))
-            ->where('vm_id', $uuid)
-            ->find();
-        if ($server === null) {
-            return json(Tools::msg('0', '变配失败', '服务器未找到'));
+        $size = input('new_size/s', '');
+        $server = self::ownedVm($uuid);
+        if (!$server || !isset(AzureList::sizes()[$size]) || $size === $server->vm_size) {
+            return json(Tools::msg('0', '变配失败', '请核对服务器并选择其他支持的规格'));
         }
-
         try {
-            $proxy_url = self::proxyUrlForServer($server);
-            $client = ProxyController::createGuzzleClient($proxy_url, [], false);
-            AzureApi::virtualMachinesResize($new_size, $server->location, $server->account_id, $server->request_url, $client);
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '变配失败', $e->getMessage()));
+            $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
+            $vm = AzureApi::virtualMachinesResize($size, $server, $client);
+            $before = $server->vm_size;
+            $server->vm_size = $size;
+            $server->vm_details = json_encode($vm);
+            $server->save();
+            self::recordSizeChange($server, $before, $size);
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '变配未确认', '请在 Azure 核对任务、实例规格及费用，再同步实例。请勿重复提交。'));
         }
-
-        $log = new AzureServerResize();
-        $log->user_id = session('user_id');
-        $log->vm_id = $server->vm_id;
-        $log->before_size = $server->vm_size;
-        $log->after_size = $new_size;
-        $log->created_at = time();
-        $log->save();
-
-        $server->vm_size = $new_size;
-        $server->save();
-
         return json(Tools::msg('1', '变配结果', '变配成功'));
+    }
+
+    private function awaitPowerState(AzureServer $server, $client, string $expected): void
+    {
+        for ($attempt = 0; $attempt < 60; ++$attempt) {
+            sleep(2);
+            $view = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
+            if (self::provisioningFailed($view)) {
+                throw new \RuntimeException('虚拟机状态变更失败');
+            }
+            if (AzureApi::powerState($view) === $expected) {
+                $server->status = $expected;
+                $server->save();
+                return;
+            }
+        }
+        throw new \RuntimeException('等待虚拟机状态超时，请检查云端状态后再继续');
     }
 
     public function redisk($uuid)
     {
-        $count = 0;
-        $new_disk = input('new_disk/s');
-        $task_uuid = input('task_uuid/s');
-        //$new_tier = input('new_tier/s');
-        $server = AzureServer::where('user_id', session('user_id'))
-            ->where('vm_id', $uuid)
-            ->find();
-        if ($server === null) {
-            return json(Tools::msg('0', '更换失败', '服务器未找到'));
+        $size = input('new_disk/s', '');
+        $taskUuid = input('task_uuid/s', '');
+        $server = self::ownedVm($uuid);
+        if (!$server || !in_array($size, AzureList::diskSizes(), true) || (int) $size <= (int) $server->disk_size) {
+            return json(Tools::msg('0', '扩容失败', '请核对服务器并选择大于当前系统盘的容量'));
         }
-        $params = [
-            'vm_name' => $server->name,
-            'original_size' => $server->disk_size,
-            'upgrade_size' => $new_disk,
-        ];
-        $task_id = UserTask::create(session('user_id'), '更换硬盘大小', $params, $task_uuid);
-
         try {
-            $proxy_url = self::proxyUrlForServer($server);
-            $client = ProxyController::createGuzzleClient($proxy_url, [], false);
-
-            UserTask::update($task_id, (++$count / 4), '正在分离计算资源');
-            AzureApi::virtualMachinesDeallocate($server->account_id, $server->request_url, $client);
-
-            do {
-                sleep(2);
-                $vm_status = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
-                $status = $vm_status['statuses']['1']['code'] ?? 'null';
-            } while ($status !== 'PowerState/deallocated');
-
-            UserTask::update($task_id, (++$count / 4), '正在启动虚拟机');
-            //AzureApi::virtualMachinesRedisk($new_disk, $new_tier, $server);
-            AzureApi::virtualMachinesRedisk($new_disk, $server, $client);
-            AzureApi::manageVirtualMachine('start', $server->account_id, $server->request_url, $client);
-
-            do {
-                sleep(2);
-                $vm_status = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
-                $status = $vm_status['statuses']['1']['code'] ?? 'null';
-            } while ($status !== 'PowerState/running');
-
-            sleep(1);
-            UserTask::update($task_id, (++$count / 4), '正在获取新的公网地址');
-            $network_details = AzureApi::getAzureNetworkInterfacesDetails($server->account_id, $server->network_interfaces, $server->resource_group, $server->at_subscription_id, $client);
-
-            // update details
-            $origin_disk_size = $server->disk_size;
-            $server->disk_size = $new_disk;
-            $server->disk_details = json_encode(AzureApi::getDisks($server, $client));
-            $server->network_details = json_encode($network_details);
-            $server->ip_address = $network_details['properties']['ipConfigurations']['0']['properties']['publicIPAddress']['properties']['ipAddress'] ?? 'null';
-            $server->save();
-
-            // save change log
-            $log = new AzureServerResize();
-            $log->user_id = session('user_id');
-            $log->vm_id = $server->vm_id;
-            $log->before_size = $origin_disk_size;
-            $log->after_size = $new_disk;
-            $log->created_at = time();
-            $log->save();
-        } catch (\Exception $e) {
-            $error = $e->getMessage();
-            if (method_exists($e, 'getResponse') && $e->getResponse()) {
-                $error = $e->getResponse()->getBody()->getContents();
+            $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
+            [$diskPath, $original] = AzureApi::expandableDisk((int) $size, $server, $client);
+            $view = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
+            $power = AzureApi::powerState($view);
+            if (self::provisioningFailed($view) || !in_array($power, ['PowerState/running', 'PowerState/stopped', 'PowerState/deallocated'], true)) {
+                throw new \RuntimeException('当前状态不允许调整系统盘');
             }
-            UserTask::end($task_id, true, $error);
-            return json(Tools::msg('0', '更换失败', $error));
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '扩容失败', '未执行停机或扩容。请核对实例状态、托管系统盘及其实际大小。'));
         }
 
-        UserTask::end($task_id, false);
-        return json(Tools::msg('1', '更换结果', '更换成功'));
+        $taskId = UserTask::create(session('user_id'), '扩容系统盘', [
+            'vm_name' => $server->name, 'original_size' => $original, 'upgrade_size' => $size,
+        ], $taskUuid);
+        try {
+            if ($power !== 'PowerState/deallocated') {
+                UserTask::update($taskId, 0.25, '正在解除分配');
+                AzureApi::virtualMachinesDeallocate($server->account_id, $server->request_url, $client);
+                $this->awaitPowerState($server, $client, 'PowerState/deallocated');
+            }
+            UserTask::update($taskId, 0.5, '正在扩容并核对系统盘');
+            $disk = AzureApi::virtualMachinesRedisk((int) $size, $server, $client, $diskPath);
+            $server->disk_size = $size;
+            $server->disk_details = json_encode($disk);
+            $server->save();
+            self::recordSizeChange($server, (string) $original, $size);
+
+            if ($power === 'PowerState/running') {
+                UserTask::update($taskId, 0.75, '正在恢复运行');
+                AzureApi::manageVirtualMachine('start', $server->account_id, $server->request_url, $client);
+                $this->awaitPowerState($server, $client, 'PowerState/running');
+                $network = AzureApi::getAzureNetworkInterfacesDetails($server->account_id, $server->network_interfaces, $server->resource_group, $server->at_subscription_id, $client);
+                $server->network_details = json_encode($network);
+                $server->ip_address = $network['properties']['ipConfigurations'][0]['properties']['publicIPAddress']['properties']['ipAddress'] ?? 'null';
+                $server->save();
+            }
+        } catch (\Throwable $e) {
+            $message = '实例可能已停机或完成扩容。请先在 Azure 核对系统盘大小、费用、电源状态和公网地址，勿重复提交。';
+            UserTask::end($taskId, true, ['msg' => $message]);
+            return json(Tools::msg('0', '扩容流程未完成', $message));
+        }
+        UserTask::end($taskId, false);
+        return json(Tools::msg('1', '扩容结果', '系统盘已扩容，请核对系统内的分区和文件系统容量。'));
     }
 
     public function status($action, $uuid)
@@ -840,36 +878,39 @@ class UserAzureServer extends UserBase
             $client = ProxyController::createGuzzleClient($proxy_url, [], false);
             AzureApi::manageVirtualMachine($action, $server->account_id, $server->request_url, $client);
         } catch (\Exception $e) {
-            return json(Tools::msg('0', '操作失败', $e->getMessage()));
+            return json(Tools::msg('0', '操作失败', '请核对账户权限、实例状态与网络连接'));
         }
 
-        sleep(1);
-        self::refresh($server->vm_id);
-
-        return json(Tools::msg('1', '执行结果', '成功'));
+        return json(Tools::msg('1', '执行结果', '操作已提交，请稍后刷新云端状态'));
     }
 
     public static function refresh($uuid)
     {
-        $server = AzureServer::where('user_id', session('user_id'))
-            ->where('vm_id', $uuid)
-            ->find();
-        if ($server === null) {
-            return json(Tools::msg('0', '操作失败', '服务器未找到'));
+        $server = self::ownedVm($uuid);
+        if (!$server) {
+            return json(Tools::msg('0', '刷新失败', '服务器未找到'));
         }
-
         try {
-            $proxy_url = self::proxyUrlForServer($server);
-            $client = ProxyController::createGuzzleClient($proxy_url, [], false);
-            $vm_status = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '操作失败', $e->getMessage()));
+            $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
+            $view = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
+        } catch (\GuzzleHttp\Exception\ClientException $e) {
+            if ($e->getCode() === 404 && $server->status === 'PowerState/deleting') {
+                $server->delete();
+                return json(['status' => 1, 'removed' => true, 'content' => '云端已删除该实例']);
+            }
+            return json(Tools::msg('0', '刷新失败', '请检查云端实例、账户及查询权限'));
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '刷新失败', '无法连接云账户，请检查代理和授权'));
         }
-
-        $server->status = $vm_status['statuses']['1']['code'] ?? 'null';
-        $server->save();
-
-        return json(Tools::msg('1', '执行结果', '成功'));
+        foreach ($view['statuses'] ?? [] as $item) {
+            if (str_starts_with($item['code'] ?? '', 'PowerState/')) {
+                $server->status = $item['code'];
+                $server->updated_at = time();
+                $server->save();
+                return json(['status' => 1, 'power' => $server->status, 'content' => '状态已刷新']);
+            }
+        }
+        return json(Tools::msg('0', '刷新失败', '云端尚未返回电源状态，请稍后重试'));
     }
 
     public function change($uuid)
@@ -877,8 +918,8 @@ class UserAzureServer extends UserBase
         $count = 0;
         $steps = 7;
         $task_uuid = input('task_uuid/s');
-        $server = AzureServer::where('vm_id', $uuid)->find();
-        if ($server === null || $server->user_id !== (int) session('user_id')) {
+        $server = self::ownedVm($uuid);
+        if (!$server) {
             return json(Tools::msg('0', '更换失败', '服务器未找到'));
         }
         $params = [
@@ -893,14 +934,17 @@ class UserAzureServer extends UserBase
 
             UserTask::update($task_id, (++$count / $steps), "正在检查 {$server->name} 归属订阅状态");
             $sub_info = AzureApi::getAzureSubscription($server->account_id, $client);
-            if ($sub_info['value']['0']['state'] !== 'Enabled') {
+            if ((UserAzure::findAzureSubscription($sub_info, $server->at_subscription_id)['state'] ?? null) !== 'Enabled') {
                 UserTask::end($task_id, true, json_encode(
                     ['msg' => 'This subscription is disabled and therefore marked as read only.']
                 ), true);
                 return json(Tools::msg('0', '更换失败', '订阅状态被设置为 Disabled 或 Warned'));
             }
 
-            $account = Azure::find($server->account_id);
+            $account = Azure::where('user_id', session('user_id'))->find($server->account_id);
+            if (!$account) {
+                throw new \RuntimeException('关联账户不可用');
+            }
             $resource_group = $server->resource_group;
 
             UserTask::update($task_id, (++$count / $steps), '正在检查网络接口');
@@ -912,20 +956,8 @@ class UserAzureServer extends UserBase
                 $client
             );
 
-            $security_group_id = $network_details['properties']['networkSecurityGroup']['id'] ?? '';
-            if ($security_group_id === '') {
-                UserTask::update($task_id, (++$count / $steps), '正在创建网络安全组');
-                $security_group_id = AzureApi::createNetworkSecurityGroups(
-                    $client,
-                    $account,
-                    $resource_group,
-                    $server->location,
-                    $server->name . '_security'
-                );
-            } else {
-                ++$count;
-            }
-
+            // The NIC update preserves the current security group, including a deliberate absence.
+            ++$count;
             UserTask::update($task_id, (++$count / $steps), '正在创建新的 IPv4 地址');
             $new_ip_id = AzureApi::createAzurePublicNetworkIpv4(
                 $client,
@@ -944,8 +976,7 @@ class UserAzureServer extends UserBase
                 $resource_group,
                 $server->network_interfaces,
                 $new_ip_id,
-                $server->location,
-                $security_group_id
+                $server->location
             );
 
             UserTask::update($task_id, (++$count / $steps), '正在删除旧 IPv4 地址');
@@ -977,17 +1008,8 @@ class UserAzureServer extends UserBase
             UserTask::end($task_id, false);
             return json(Tools::msg('1', '更换结果', '更换成功'));
         } catch (\Exception $e) {
-            if ($e->getMessage() !== null) {
-                $error = $e->getMessage();
-            } else {
-                $error = $e->getResponse()->getBody()->getContents();
-            }
-            UserTask::end(
-                $task_id,
-                true,
-                json_encode(['msg' => $error])
-            );
-            return json(Tools::msg('0', '更换失败', $error));
+            UserTask::end($task_id, true, ['msg' => self::exceptionMessage($e)]);
+            return json(Tools::msg('0', '更换失败', '请先在 Azure 核对网卡、原地址和新地址，未绑定的公网 IP 也可能继续计费。'));
         }
 
         // 同步解析
@@ -1028,29 +1050,19 @@ class UserAzureServer extends UserBase
 
             UserTask::update($task_id, (++$count / $steps), '正在检查订阅状态');
             $sub_info = AzureApi::getAzureSubscription($server->account_id, $client);
-            if ($sub_info['value']['0']['state'] !== 'Enabled') {
+            if ((UserAzure::findAzureSubscription($sub_info, $server->at_subscription_id)['state'] ?? null) !== 'Enabled') {
                 throw new \Exception('订阅状态被设置为 Disabled 或 Warned');
             }
 
-            $account = Azure::find($server->account_id);
+            $account = Azure::where('user_id', session('user_id'))->find($server->account_id);
+            if (!$account) {
+                throw new \RuntimeException('关联账户不可用');
+            }
             $resource_group = $server->resource_group;
             $new_ip_name = Str::substr($server->name, 0, 54) . '_ip4a_' . date('ymdHis');
 
-            $net_details = json_decode($server->network_details, true);
-            $security_group_id = '';
-            if (!isset($net_details['properties']['networkSecurityGroup']['id'])) {
-                UserTask::update($task_id, (++$count / $steps), '正在创建网络安全组');
-                $security_group_id = AzureApi::createNetworkSecurityGroups(
-                    $client,
-                    $account,
-                    $resource_group,
-                    $server->location,
-                    $server->name . '_security'
-                );
-            } else {
-                ++$count;
-            }
-
+            // Adding a public IP must not create an extra inbound rule.
+            ++$count;
             UserTask::update($task_id, (++$count / $steps), '正在创建新的 IPv4 地址');
             $new_ip_id = AzureApi::createAzurePublicNetworkIpv4(
                 $client,
@@ -1074,8 +1086,7 @@ class UserAzureServer extends UserBase
                 $nic_name,
                 $new_ip_id,
                 $ip_config_name,
-                $server->location,
-                $security_group_id
+                $server->location
             );
 
             UserTask::update($task_id, (++$count / $steps), '正在获取更新后的网络信息');
@@ -1098,45 +1109,63 @@ class UserAzureServer extends UserBase
             do {
                 sleep(3);
                 $vm_status = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
-                $status = $vm_status['statuses']['1']['code'] ?? 'PowerState/unknown';
+                $status = AzureApi::powerState($vm_status);
                 $wait_count++;
             } while ($status !== 'PowerState/running' && $wait_count < 40);
+            if ($status !== 'PowerState/running') {
+                throw new \RuntimeException('未确认虚拟机恢复运行');
+            }
         } catch (\Exception $e) {
-            $error = $e->getMessage();
-            UserTask::end($task_id, true, json_encode(['msg' => $error]));
-            return json(Tools::msg('0', '增加失败', $error));
+            UserTask::end($task_id, true, ['msg' => self::exceptionMessage($e)]);
+            return json(Tools::msg('0', '增加失败', '请先在 Azure 核对网卡和新地址，未绑定的公网 IP 也可能继续计费。'));
         }
 
         UserTask::end($task_id, false);
         return json(Tools::msg('1', '增加结果', '增加成功'));
     }
 
+    private static function ownsPublicIpv4(string $ip): bool
+    {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return false;
+        }
+        \app\service\PublicEndpoint::resolve($ip);
+        $servers = AzureServer::where('user_id', session('user_id'))->field('ip_address,network_details')->select();
+        foreach ($servers as $server) {
+            if ($server->ip_address === $ip) {
+                return true;
+            }
+            $network = json_decode((string) $server->network_details, true);
+            foreach ($network['properties']['ipConfigurations'] ?? [] as $config) {
+                if (($config['properties']['publicIPAddress']['properties']['ipAddress'] ?? null) === $ip) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public function check($ipv4)
     {
-        // http://4563.org/?p=368746
-
-        /* try {
-        $result = file_get_contents('https://api-v2.50network.com/modules/ipcheck/icmp?ipv4=' . $ipv4);
-        $result = json_decode($result, true);
-        $cn_net = ($result['firewall-enable'] == true) ? '<p>中国节点 -> <span style="color: green">正常</span>' : '中国节点 -> <span style="color: red">异常</span></p>';
-        $intl_net = ($result['firewall-disable'] == true) ? '<p>外国节点 -> <span style="color: green">正常</span>' : '外国节点 -> <span style="color: red">异常</span></p>';
-
-        return json(Tools::msg('1', '检查成功', $cn_net . $intl_net));
-        } catch (\Exception $e) {
-        return json(Tools::msg('0', '检查失败', $e->getMessage()));
-        } */
-
         try {
+            if (!is_string($ipv4) || !self::ownsPublicIpv4($ipv4)) {
+                return json(Tools::msg('0', '检查失败', '只能检查当前用户 Azure 实例的公网 IPv4'));
+            }
             $client = ProxyController::createGuzzleClient();
             $response = $client->post('https://www.vps234.com/ipcheck/getdata/', [
                 'form_params' => [
                     'idName' => 'itemblockid' . Tools::getUnixTimestamp(),
                     'ip' => $ipv4,
                 ],
-                'verify' => false,
+                'verify' => true, 'allow_redirects' => false, 'timeout' => 12,
             ]);
-            $result = json_decode($response->getBody(), true);
-            $r = $result['data']['data'];
+            $result = json_decode((string) $response->getBody(), true);
+            $r = $result['data']['data'] ?? [];
+            foreach (['innerICMP', 'innerTCP', 'outICMP', 'outTCP'] as $key) {
+                if ($response->getStatusCode() !== 200 || !in_array($r[$key] ?? null, [true, false, 0, 1, '0', '1'], true)) {
+                    throw new \RuntimeException('地址检查结果无效');
+                }
+            }
             $text = vsprintf(
                 '<p>国内ICMP <span style="float: right; color: %s">%s</span></p>
                 <p>国内TCP <span style="float: right; color: %s">%s</span></p>
@@ -1156,7 +1185,7 @@ class UserAzureServer extends UserBase
             );
             return json(Tools::msg('1', '检查结果', $text));
         } catch (\Exception $e) {
-            return json(Tools::msg('0', '检查失败', $e->getMessage()));
+            return json(Tools::msg('0', '检查失败', '请核对实例公网 IPv4 和检测服务状态'));
         }
     }
 
@@ -1165,15 +1194,34 @@ class UserAzureServer extends UserBase
         if ((int) session('user_id') !== (int) Config::obtain('ali_whitelist')) {
             return json(Tools::msg('0', '同步失败', '你不在权限白名单中'));
         }
-        $server = AzureServer::where('vm_id', $uuid)->find();
-
+        $server = self::ownedVm($uuid);
+        if (!$server) {
+            return json(Tools::msg('0', '同步失败', '服务器未找到'));
+        }
         try {
             Ali::createOrUpdate($server->name, $server->ip_address);
         } catch (\Exception $e) {
-            return json(Tools::msg('0', '同步失败', $e->getMessage()));
+            return json(Tools::msg('0', '同步失败', '请核对账户权限、实例状态与网络连接'));
         }
 
         return json(Tools::msg('1', '同步结果', '同步成功'));
+    }
+
+    public static function networkUsage(AzureServer $server, string $start, string $end): array
+    {
+        $data = AzureApi::getVirtualMachineStatistics($server, $start, $end, null, 'traffic');
+        $totals = [];
+        foreach ($data['value'] as $metric) {
+            $name = $metric['name']['value'] ?? '';
+            $values = array_filter(array_column($metric['timeseries'][0]['data'] ?? [], 'total'), 'is_numeric');
+            if ($values) {
+                $totals[$name] = round(array_sum($values) / 1e9, 2);
+            }
+        }
+        if (!isset($totals['Network In Total'], $totals['Network Out Total'])) {
+            throw new \RuntimeException('未取得进出流量，已跳过本次统计和控制');
+        }
+        return [$totals['Network In Total'], $totals['Network Out Total']];
     }
 
     public static function processGeneralData($array, $convert = false)
@@ -1204,54 +1252,45 @@ class UserAzureServer extends UserBase
             $date = date('d日H时', strtotime($data['timeStamp']));
             $bytes = round(($data['total'] ?? '0') / 1000000000, 2);
             $text .= '["' . $date . '", ' . $bytes . '],';
-            $usage += $bytes;
+            $usage += $data['total'] ?? 0;
         }
 
-        return $total === false ? $text : $usage;
+        return $total === false ? $text : round($usage / 1e9, 2);
     }
 
     public function chart($id)
     {
-        $gap = (int) input('gap');
-        $server = AzureServer::find($id);
-        if ($server === null || $server->user_id !== (int) session('user_id')) {
+        $gap = max(0, (int) input('gap', 0));
+        $server = AzureServer::where('user_id', session('user_id'))->find($id);
+        if (!$server) {
             return View::fetch('../app/view/user/reject.html');
         }
-
-        $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
-        if ($gap === '') {
-            $statistics = AzureApi::getVirtualMachineStatistics($server, null, null, $client);
-        } else {
-            $timestamp = strtotime(Carbon::parse("+{$gap} days ago")->toDateTimeString());
-            $start_time = date('Y-m-d\T 16:00:00\Z', $timestamp);
-            $stop_time = date('Y-m-d\T 16:00:00\Z', $timestamp + 86400);
-            $chart_day = date('Y-m-d', $timestamp + 86400);
-
-            $statistics = AzureApi::getVirtualMachineStatistics($server, $start_time, $stop_time, $client);
+        $start = $stop = $chart_day = null;
+        if ($gap > 0) {
+            $midnight = Carbon::today()->subDays($gap - 1);
+            $chart_day = $midnight->toDateString();
+            $start = gmdate('Y-m-d\TH:i:s\Z', $midnight->timestamp);
+            $stop = gmdate('Y-m-d\TH:i:s\Z', min(time(), $midnight->addDay()->timestamp));
         }
-
-        //dump($statistics['value']);
-
-        foreach ($statistics['value'] as $key => $value) {
-            if ($value['name']['value'] === 'Network In Total') {
-                $network_in_total = $statistics['value'][$key]['timeseries']['0']['data'];
+        $metrics = [];
+        try {
+            $client = ProxyController::createGuzzleClient(self::proxyUrlForServer($server), [], false);
+            $statistics = AzureApi::getVirtualMachineStatistics($server, $start, $stop, $client);
+            foreach ($statistics['value'] ?? [] as $metric) {
+                $metrics[$metric['name']['value']] = $metric['timeseries'][0]['data'] ?? [];
             }
-            if ($value['name']['value'] === 'Network Out Total') {
-                $network_out_total = $statistics['value'][$key]['timeseries']['0']['data'];
-            }
-            if ($value['name']['value'] === 'Percentage CPU') {
-                $percentage_cpu = $statistics['value'][$key]['timeseries']['0']['data'];
-            }
-            if ($value['name']['value'] === 'CPU Credits Remaining') {
-                $cpu_credits = $statistics['value'][$key]['timeseries']['0']['data'];
-            }
-            if ($value['name']['value'] === 'Available Memory Bytes') {
-                $available_memory = $statistics['value'][$key]['timeseries']['0']['data'];
-            }
+        } catch (\Throwable $e) {
+            // Local traffic history is available even if the identity cannot read Monitor metrics.
         }
+        $network_in_total = $metrics['Network In Total'] ?? [];
+        $network_out_total = $metrics['Network Out Total'] ?? [];
+        $percentage_cpu = $metrics['Percentage CPU'] ?? [];
+        $cpu_credits = $metrics['CPU Credits Remaining'] ?? [];
+        $available_memory = $metrics['Available Memory Bytes'] ?? [];
+        View::assign('show_credits', AzureApi::hasCpuCredits($server) && !empty($cpu_credits));
+        View::assign('no_metrics', !array_filter($metrics));
 
         $traffic_usage = Traffic::where('uuid', $server->vm_id)->order('id', 'desc')->select();
-        $chart_day = $chart_day ?? null;
 
         $total_in_traffic_usage = 0;
         $total_out_traffic_usage = 0;
@@ -1306,19 +1345,27 @@ class UserAzureServer extends UserBase
         return json(['result' => $data]);
     }
 
+    private static function imageGeneration(string $image): string
+    {
+        return str_ends_with($image, '_gen1') || str_starts_with($image, 'WinData_') ? 'V1' : 'V2';
+    }
+
     public function available()
     {
         $location = input('location/s');
         $vm_account = input('vm_account/s');
 
         $set = [];
+        $generation = self::imageGeneration(input('vm_image/s', 'Debian_13'));
+        $all = input('vm_scope/s', 'common') === 'all';
         $account = Azure::where('user_id', session('user_id'))->find($vm_account);
         if ($account === null) {
             return json(Tools::msg('0', '加载失败', 'Azure 账户不存在或不属于当前用户'));
         }
 
         try {
-            $proxy_url = ProxyController::getProxyUrlForAccount($account);
+            $proxy_url = input('proxy_mode/s', 'account') === 'account'
+                ? ProxyController::getProxyUrlForAccount($account) : ProxyController::getProxyUrlFromInputOrDefault();
             $client = ProxyController::createGuzzleClient($proxy_url, [], false);
             $limits = AzureApi::getResourceSkusList($client, $account, $location);
         } catch (\Exception $e) {
@@ -1328,18 +1375,22 @@ class UserAzureServer extends UserBase
         foreach ($limits['value'] as $limit) {
             if ($limit['resourceType'] === 'virtualMachines') {
                 $sku_name = $limit['name'] ?? '';
-                // 若虚拟机规格中包含关键字p 则代表是arm64处理器 与默认镜像不兼容 因此需要过滤掉
+                $architecture = self::getSkuCapability($limit, 'CpuArchitectureType');
                 if ($sku_name !== ''
-                    && !Str::contains($sku_name, 'p')
+                    && str_starts_with($sku_name, 'Standard_')
+                    && ($architecture ? strcasecmp($architecture, 'x64') === 0 : !Str::contains($sku_name, 'p'))
                     && !self::hasSkuRestrictionForLocation($limit, $location)
-                    && self::supportsHyperVGeneration($limit, 'V2')
-                    && self::isCommonAzureSize($limit)
+                    && self::supportsHyperVGeneration($limit, $generation)
+                    && ($all || self::isCommonAzureSize($limit))
                 ) {
                     $cpu = self::getSkuCapability($limit, 'vCPUs', $limit['capabilities']['2']['value'] ?? '?');
                     $memory = self::getSkuCapability($limit, 'MemoryGB', $limit['capabilities']['5']['value'] ?? '?');
+                    $zones = self::restrictedZones($limit, $location);
                     $size = [
                         'name' => $sku_name,
-                        'size_name' => $sku_name . ' => ' . $cpu . 'C_' . $memory . 'GB',
+                        'size_name' => $sku_name . ' · ' . $cpu . ' 核 / ' . $memory . ' GB'
+                            . ($zones ? ' · 受限可用区 ' . implode('/', $zones) : ''),
+                        'premium' => strcasecmp(self::getSkuCapability($limit, 'PremiumIO', ''), 'true') === 0,
                         'order' => $sku_name === 'Standard_D2s_v3' ? -1 : self::commonSizeOrder((float) $cpu, (float) $memory),
                     ];
                     array_push($set, $size);
@@ -1367,27 +1418,57 @@ class UserAzureServer extends UserBase
     {
         $vm_size = input('vm_size/s');
         $location = input('location/s');
-        $vm_sku = str_replace('Standard_', '', $vm_size);
-
-        try {
-            $proxy_url = ProxyController::getProxyUrlFromInputOrDefault();
-            $client = ProxyController::createGuzzleClient($proxy_url, [], false);
-            $addr = "https://prices.azure.com/api/retail/prices?api-version=2021-10-01-preview";
-            $query = "armRegionName eq '{$location}' and SkuName eq '{$vm_sku}' and priceType eq 'Consumption' and serviceName eq 'Virtual Machines' ";
-            $url = $addr . '&' . http_build_query(['$filter' => $query]);
-            $response = $client->request('GET', $url);
-            $json_data = json_decode($response->getBody(), true);
-
-            $prices = [];
-            foreach ($json_data['Items'] as $item) {
-                $prices[] = $item['retailPrice'];
-            }
-            return json([
-                'prices' => $prices,
-            ]);
-        } catch (\Exception $e) {
-            return null;
+        if (!isset(AzureList::locations()[$location]) || !preg_match('/^Standard_[a-z0-9_-]+$/iD', $vm_size)) {
+            return json(Tools::msg('0', '查询失败', '请选择地区和规格'));
         }
+        try {
+            $client = ProxyController::createGuzzleClient(ProxyController::getProxyUrlFromInputOrDefault(), [], false);
+            $query = "armRegionName eq '{$location}' and armSkuName eq '{$vm_size}' and priceType eq 'Consumption' and serviceName eq 'Virtual Machines'";
+            $response = $client->get('https://prices.azure.com/api/retail/prices', [
+                'query' => ['$filter' => $query, 'api-version' => '2023-01-01-preview', 'meterRegion' => "'primary'"],
+                'allow_redirects' => false,
+            ]);
+            $data = json_decode((string) $response->getBody(), true);
+            // An incomplete page cannot be used to choose the current retail meter.
+            if (!is_array($data['Items'] ?? null) || !empty($data['NextPageLink'])) {
+                throw new \RuntimeException('价格数据不完整');
+            }
+            $rates = self::retailRates($data['Items'], $location, $vm_size);
+            return json(['prices' => array_values($rates), 'rates' => $rates]);
+        } catch (\Exception $e) {
+            return json(Tools::msg('0', '查询失败', '价格服务暂时不可用，请稍后重试'));
+        }
+    }
+
+    private static function retailRates(array $items, string $location, string $vmSize): array
+    {
+        $meters = [];
+        foreach ($items as $item) {
+            $product = $item['productName'] ?? '';
+            $label = implode(' ', [$item['skuName'] ?? '', $item['meterName'] ?? '', $product]);
+            $effective = strtotime($item['effectiveStartDate'] ?? '');
+            $unit = $item['retailPrice'] ?? null;
+            if (($item['armSkuName'] ?? '') !== $vmSize || ($item['armRegionName'] ?? '') !== $location
+                || ($item['serviceName'] ?? '') !== 'Virtual Machines' || ($item['type'] ?? '') !== 'Consumption'
+                || ($item['unitOfMeasure'] ?? '') !== '1 Hour' || ($item['currencyCode'] ?? '') !== 'USD'
+                || ($item['isPrimaryMeterRegion'] ?? false) !== true || !is_numeric($item['tierMinimumUnits'] ?? null)
+                || (float) $item['tierMinimumUnits'] !== 0.0 || !is_numeric($unit) || (float) $unit <= 0
+                || !$effective || $effective > time() || !str_starts_with($product, 'Virtual Machines ')
+                || !empty($item['reservationTerm']) || !empty($item['effectiveEndDate']) && strtotime($item['effectiveEndDate']) <= time()
+                || preg_match('/spot|low[ _-]*priority|promo|dedicated|licen[cs]e|SQL|Ubuntu|SUSE|Red Hat|RHEL|BizTalk|DevTest|AHB/i', $label)) {
+                continue;
+            }
+            $os = stripos($product, 'windows') !== false ? 'windows' : 'linux';
+            $meters[$os][$effective][] = (float) $unit;
+        }
+        $rates = [];
+        foreach ($meters as $os => $byDate) {
+            $latest = array_unique($byDate[max(array_keys($byDate))]);
+            if (count($latest) === 1) {
+                $rates[$os] = reset($latest);
+            }
+        }
+        return $rates;
     }
 
     private function getProxies()
@@ -1451,25 +1532,46 @@ class UserAzureServer extends UserBase
         return 999;
     }
 
+    private static function restrictionApplies(array $restriction, string $location): bool
+    {
+        $locations = $restriction['restrictionInfo']['locations'] ?? $restriction['values'] ?? [];
+        if (!$locations) {
+            return true;
+        }
+        return in_array(strtolower($location), array_map('strtolower', $locations), true);
+    }
+
+    private static function restrictedZones(array $sku, string $location): array
+    {
+        $blocked = [];
+        foreach ($sku['restrictions'] ?? [] as $rule) {
+            if (($rule['type'] ?? '') === 'Zone' && self::restrictionApplies($rule, $location)) {
+                $blocked = array_merge($blocked, $rule['restrictionInfo']['zones'] ?? []);
+            }
+        }
+        return array_unique($blocked);
+    }
+
     public static function hasSkuRestrictionForLocation(array $sku, string $location): bool
     {
+        if (!empty($sku['locations']) && !in_array(strtolower($location), array_map('strtolower', $sku['locations']), true)) {
+            return true;
+        }
         foreach ($sku['restrictions'] ?? [] as $restriction) {
-            $values = array_map('strtolower', $restriction['values'] ?? []);
-            $locations = array_map('strtolower', $restriction['restrictionInfo']['locations'] ?? []);
-            $location = strtolower($location);
-
-            if (empty($values) && empty($locations)) {
-                return true;
-            }
-            if (in_array($location, $values, true) || in_array($location, $locations, true)) {
-                return true;
-            }
-            if (($restriction['type'] ?? '') === 'Location') {
+            if (($restriction['type'] ?? '') !== 'Zone' && self::restrictionApplies($restriction, $location)) {
                 return true;
             }
         }
-
-        return false;
+        // A regional VM does not target a single zone. Hide the SKU conservatively
+        // when the subscription blocks every advertised zone for this location.
+        $blocked = self::restrictedZones($sku, $location);
+        $supported = [];
+        foreach ($sku['locationInfo'] ?? [] as $info) {
+            if (strcasecmp($info['location'] ?? '', $location) === 0) {
+                $supported = array_merge($supported, $info['zones'] ?? []);
+            }
+        }
+        return $supported && !array_diff($supported, $blocked);
     }
 
     private static function skuRestrictionMessage(array $sku): string
@@ -1486,29 +1588,17 @@ class UserAzureServer extends UserBase
 
     private static function exceptionMessage(\Throwable $e): string
     {
-        $message = trim($e->getMessage());
-
-        if (method_exists($e, 'getResponse') && $e->getResponse()) {
-            $body = trim((string) $e->getResponse()->getBody());
-            if ($body !== '') {
-                $decoded = json_decode($body, true);
-                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                    if (isset($decoded['error']['message'])) {
-                        $code = $decoded['error']['code'] ?? 'AzureError';
-                        $body = $code . ': ' . $decoded['error']['message'];
-                    } elseif (isset($decoded['message'])) {
-                        $body = $decoded['message'];
-                    } elseif (isset($decoded['error_description'])) {
-                        $body = $decoded['error_description'];
-                    }
-                }
-
-                if ($message === '' || strpos($message, $body) === false) {
-                    $message = $message === '' ? $body : $message . "\n\n" . $body;
-                }
+        if ($e instanceof \GuzzleHttp\Exception\RequestException && $e->getResponse()) {
+            $body = json_decode((string) $e->getResponse()->getBody(), true);
+            $code = $body['error']['code'] ?? '';
+            if (is_string($code) && preg_match('/^[a-z][a-z0-9_.-]{0,63}$/iD', $code)) {
+                return 'Azure 请求失败（' . $code . '），请查看活动日志';
             }
         }
-
-        return $message !== '' ? $message : get_class($e);
+        if (in_array(get_class($e), [\InvalidArgumentException::class, \RuntimeException::class], true)
+            && preg_match('/^[\p{Han}a-z0-9 ._、，。()（）-]{1,180}$/iuD', $e->getMessage())) {
+            return $e->getMessage();
+        }
+        return 'Azure 操作失败，请核对账户授权、网络连接与 Azure 活动日志';
     }
 }

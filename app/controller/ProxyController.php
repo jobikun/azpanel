@@ -4,6 +4,7 @@ namespace app\controller;
 
 use app\model\UserProxy;
 use GuzzleHttp\Client;
+use app\service\PublicEndpoint;
 
 class ProxyController extends UserBase
 {
@@ -57,8 +58,7 @@ class ProxyController extends UserBase
         foreach ($proxies as $proxy) {
             $proxy->protocol = self::normalizeProxyProtocol((string) ($proxy->protocol ?? 'socks5'));
             $proxy->source_type = self::normalizeProxySourceType((string) ($proxy->source_type ?? 'manual'));
-            $proxy->api_url = (string) ($proxy->api_url ?? '');
-            $proxy->api_key = (string) ($proxy->api_key ?? '');
+            $proxy->hidden(['api_url', 'api_key', 'password']);
         }
 
         return $proxies;
@@ -79,6 +79,7 @@ class ProxyController extends UserBase
             throw new \InvalidArgumentException('代理服务器参数不正确');
         }
 
+        $addr = PublicEndpoint::resolve($addr);
         if (strpos($addr, ':') !== false && $addr[0] !== '[') {
             $addr = '[' . $addr . ']';
         }
@@ -443,31 +444,7 @@ class ProxyController extends UserBase
         if ($api_url === '' && $api_key !== '') {
             $api_url = self::WEBSHARE_LIST_URL; // 仅填 API Key 时默认使用 Webshare 列表接口
         }
-        if (!filter_var($api_url, FILTER_VALIDATE_URL) || !preg_match('/^https?:\/\//i', $api_url)) {
-            throw new \InvalidArgumentException('代理 API URL 必须是 http 或 https 地址');
-        }
-
-        $options = [
-            'timeout' => 15,
-            'connect_timeout' => 8,
-            'http_errors' => false,
-        ];
-        if ($api_key !== '') {
-            // Webshare 等使用 Token 鉴权的服务
-            $options['headers'] = ['Authorization' => 'Token ' . $api_key];
-        }
-
-        $client = new Client($options);
-        $response = $client->request('GET', $api_url);
-        $status = (int) $response->getStatusCode();
-        $body = trim((string) $response->getBody());
-        if ($status === 401 || $status === 403) {
-            throw new \RuntimeException('代理 API 鉴权失败（HTTP ' . $status . '），请检查 API Key 是否正确');
-        }
-        if ($status < 200 || $status >= 300) {
-            throw new \RuntimeException('代理 API 请求失败，HTTP ' . $status);
-        }
-
+        $body = PublicEndpoint::get($api_url, 'proxy', $api_key);
         $candidates = self::extractProxyCandidates($body);
         foreach ($candidates as $candidate) {
             $proxy = self::parseProxyEndpoint($candidate, $default_protocol);
@@ -489,28 +466,12 @@ class ProxyController extends UserBase
             throw new \InvalidArgumentException('Webshare API Key 不能为空');
         }
 
-        $client = new Client([
-            'timeout' => 20,
-            'connect_timeout' => 8,
-            'http_errors' => false,
-            'headers' => ['Authorization' => 'Token ' . $api_key],
-        ]);
-
         $url = self::WEBSHARE_LIST_URL;
         $proxies = [];
         $pages = 0;
         while ($url !== null && count($proxies) < $limit && $pages < 20) {
             $pages++;
-            $response = $client->request('GET', $url);
-            $status = (int) $response->getStatusCode();
-            $body = (string) $response->getBody();
-            if ($status === 401 || $status === 403) {
-                throw new \RuntimeException('Webshare API Key 无效或没有权限（HTTP ' . $status . '）');
-            }
-            if ($status < 200 || $status >= 300) {
-                throw new \RuntimeException('Webshare API 请求失败，HTTP ' . $status);
-            }
-
+            $body = PublicEndpoint::get($url, 'webshare', $api_key);
             $data = json_decode($body, true);
             if (!is_array($data) || !isset($data['results']) || !is_array($data['results'])) {
                 throw new \RuntimeException('Webshare API 返回了无法解析的数据');
@@ -524,7 +485,7 @@ class ProxyController extends UserBase
                     continue;
                 }
                 $proxies[] = [
-                    'address' => (string) $item['proxy_address'],
+                    'address' => PublicEndpoint::resolve((string) $item['proxy_address']),
                     'port' => (int) $item['port'],
                     'username' => (string) ($item['username'] ?? ''),
                     'password' => (string) ($item['password'] ?? ''),
@@ -713,18 +674,18 @@ class ProxyController extends UserBase
                 $proxy_url = self::createProxyUrlFromInput();
             }
 
-            $client = new Client(self::createGuzzleOptions($proxy_url, 5, 5));
+            $client = new Client(self::createGuzzleOptions($proxy_url, 5, 5) + ['allow_redirects' => false]);
             $response = $client->request('GET', 'https://myip.ipip.net');
             $statusCode = (int) $response->getStatusCode();
 
             return json([
-                'status' => $statusCode !== 204 ? true : false,
-                'msg' => $response->getBody()->getContents(),
+                'status' => $statusCode >= 200 && $statusCode < 300,
+                'msg' => htmlspecialchars(substr((string) $response->getBody(), 0, 300), ENT_QUOTES),
             ]);
         } catch (\Exception $e) {
             return json([
                 'status' => false,
-                'msg' => $e->getMessage(),
+                'msg' => $e instanceof \InvalidArgumentException ? $e->getMessage() : '代理连接失败，请检查地址与凭据',
             ]);
         }
     }

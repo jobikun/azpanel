@@ -19,7 +19,7 @@ class Auth extends BaseController
     public function index()
     {
         if ((int) session('is_login') === 1) {
-            return redirect('/user')->send();
+            return redirect('/user');
         }
 
         View::assign('verify', Config::group('verification_code'));
@@ -62,7 +62,7 @@ class Auth extends BaseController
         $log->ip = $ip_address;
         $log->ip_info = Tools::ipInfo($ip_address);
         $log->created_at = time();
-        $log->ua = Request::header('user-agent');
+        $log->ua = (string) Request::header('user-agent', '');
 
         $user = User::where('email', $email)->find();
         if ($user === null) {
@@ -92,12 +92,12 @@ class Auth extends BaseController
             return json($data);
         }
 
+        \think\facade\Session::destroy();
         session('is_login', 1);
         session('user_id', $user->id);
 
-        if ($user->is_admin === 1) {
-            session('is_admin', 1);
-        }
+        session('is_admin', (int) $user->is_admin);
+        session('user_email', (string) $user->email);
 
         // 记录
         $log->status = 1;
@@ -110,7 +110,7 @@ class Auth extends BaseController
 
     public function logout()
     {
-        session(null);
+        \think\facade\Session::destroy();
 
         $data = ['status' => '1', 'title' => '登出成功', 'content' => '将返回登录页'];
         return json($data);
@@ -125,6 +125,9 @@ class Auth extends BaseController
 
     public function registerCode()
     {
+        if (!Config::obtain('allow_public_reg')) {
+            return json(Tools::msg('0', '注册失败', '当前站点未开放注册'));
+        }
         $ip = Tools::getClientIp();
         $email = input('email/s');
 
@@ -185,6 +188,9 @@ class Auth extends BaseController
 
     public function publicRegister()
     {
+        if (!Config::obtain('allow_public_reg')) {
+            return json(Tools::msg('0', '注册失败', '当前站点未开放注册'));
+        }
         $code = input('code/s');
         $email = input('email/s');
         $passwd = input('passwd/s');
@@ -229,7 +235,7 @@ class Auth extends BaseController
                 ->order('id', 'desc')
                 ->find();
 
-            if ($verify === null || (string) $verify->code !== (string) $verify_code) {
+            if ($verify === null || $verify->type !== 'register' || $verify->result || (string) $verify->code !== (string) $verify_code) {
                 return json(Tools::msg('0', '注册失败', '验证码不相符'));
             }
 
@@ -334,7 +340,7 @@ class Auth extends BaseController
             return json(Tools::msg('0', '重置失败', '此邮箱未注册'));
         }
 
-        if ($passwd !== $repeat_passwd) {
+        if (empty($passwd) || $passwd !== $repeat_passwd) {
             return json(Tools::msg('0', '重置失败', '两次输入的密码不符'));
         }
 
@@ -342,7 +348,7 @@ class Auth extends BaseController
             ->order('id', 'desc')
             ->find();
 
-        if ((string) $verify->code !== (string) $verify_code) {
+        if ($verify === null || $verify->type !== 'forget' || $verify->result || (string) $verify->code !== (string) $verify_code) {
             return json(Tools::msg('0', '重置失败', '验证码不相符'));
         }
 

@@ -47,19 +47,23 @@
                 <div class="mdui-textfield mdui-textfield-floating-label">
                     <i class="mdui-icon material-icons">content_paste</i>
                     <label class="mdui-textfield-label">智能粘贴（粘贴 curl 命令 / 代理 URL / host:port:user:pass，自动填充下方表单）</label>
-                    <input class="mdui-textfield-input" id="proxy_smart_paste">
+                    <input class="mdui-textfield-input" id="proxy_smart_paste" type="password" autocomplete="new-password">
                 </div>
+            </div>
+            <div class="mdui-col-sm-12">
+                <p>编辑时密码、API 链接和密钥留空会保留原值。代理仅支持公网地址，API 仅支持 HTTPS 443。</p>
+                <label class="mdui-checkbox"><input type="checkbox" id="clear_credentials"><i class="mdui-checkbox-icon"></i>清除原凭据和 API 链接，仅使用本次填写的值</label>
             </div>
             <div id="proxy_api_box" class="mdui-col-sm-12" style="display:none;">
                 <div class="mdui-textfield mdui-textfield-floating-label">
                     <i class="mdui-icon material-icons">link</i>
                     <label class="mdui-textfield-label">API URL（代理提取链接；Webshare 用户可留空，仅填 API Key）</label>
-                    <input class="mdui-textfield-input" id="proxy_api_url">
+                    <input class="mdui-textfield-input" id="proxy_api_url" type="password" autocomplete="new-password">
                 </div>
                 <div class="mdui-textfield mdui-textfield-floating-label">
                     <i class="mdui-icon material-icons">vpn_key</i>
                     <label class="mdui-textfield-label">API Key（Webshare 等 Token 鉴权服务，可选）</label>
-                    <input class="mdui-textfield-input" id="proxy_api_key">
+                    <input class="mdui-textfield-input" id="proxy_api_key" type="password" autocomplete="new-password">
                 </div>
                 <button id="test_proxy_api" class="mdui-btn mdui-btn-raised mdui-color-indigo mdui-ripple">测试 API</button>
                 <span class="mdui-text-color-grey-600 mdui-m-l-1">支持 JSON / 文本代理列表，兼容 Webshare API（Authorization: Token）。</span>
@@ -89,7 +93,7 @@
                 <div class="mdui-textfield mdui-textfield-floating-label">
                     <i class="mdui-icon material-icons">lock</i>
                     <label class="mdui-textfield-label">密码</label>
-                    <input class="mdui-textfield-input" id="proxy_password">
+                    <input class="mdui-textfield-input" id="proxy_password" type="password" autocomplete="new-password">
                 </div>
             </div>
             <div class="mdui-col-sm-12 mdui-col-md-6 mdui-m-t-2">
@@ -167,7 +171,7 @@
                 <div class="mdui-textfield mdui-textfield-floating-label">
                     <i class="mdui-icon material-icons">vpn_key</i>
                     <label class="mdui-textfield-label">Webshare API Key</label>
-                    <input class="mdui-textfield-input" id="webshare_api_key">
+                    <input class="mdui-textfield-input" id="webshare_api_key" type="password" autocomplete="new-password">
                 </div>
             </div>
             <div class="mdui-col-sm-12 mdui-col-md-3">
@@ -210,7 +214,7 @@
             </thead>
             <tbody>
                 {volist name="proxies" id="proxy"}
-                <tr data-id="{$proxy.id}" data-name="{$proxy.name}" data-source-type="{$proxy.source_type}" data-api-url="{:htmlspecialchars($proxy.api_url, ENT_QUOTES)}" data-api-key="{:htmlspecialchars($proxy.api_key, ENT_QUOTES)}" data-protocol="{$proxy.protocol}" data-address="{$proxy.address}" data-port="{$proxy.port}" data-username="{$proxy.username}" data-password="{$proxy.password}" data-enabled="{$proxy.enabled}" data-default="{$proxy.is_default}">
+                <tr data-id="{$proxy.id}" data-name="{$proxy.name}" data-source-type="{$proxy.source_type}" data-protocol="{$proxy.protocol}" data-address="{$proxy.address}" data-port="{$proxy.port}" data-username="{$proxy.username}" data-enabled="{$proxy.enabled}" data-default="{$proxy.is_default}">
                     <td>
                         <button class="mdui-btn mdui-btn-dense mdui-btn-raised mdui-color-blue-grey" onclick="editProxy(this)">编辑</button>
                         <button class="mdui-btn mdui-btn-dense mdui-btn-raised mdui-color-indigo" onclick="testProxy({$proxy.id})">测试</button>
@@ -224,7 +228,7 @@
                     <td>{$proxy.name}</td>
                     <td>{if $proxy.source_type == 'api'}API{else /}手动{/if}</td>
                     <td>{:strtoupper($proxy.protocol)}</td>
-                    <td>{if $proxy.source_type == 'api'}{:htmlspecialchars($proxy.api_url ?: 'Webshare（API Key）', ENT_QUOTES)}{else /}{$proxy.address}:{$proxy.port}{/if}</td>
+                    <td>{if $proxy.source_type == 'api'}{:htmlspecialchars($proxy.api_host ?: 'Webshare（API Key）', ENT_QUOTES)}{else /}{$proxy.address}:{$proxy.port}{/if}</td>
                     <td>{if $proxy.enabled == 1}启用{else /}停用{/if}</td>
                     <td>{if $proxy.is_default == 1}是{else /}否{/if}</td>
                     <td>{:date('Y-m-d H:i:s', $proxy.created_at)}</td>
@@ -359,6 +363,7 @@
         return {
             name: $('#proxy_name').val(),
             source_type: $('#proxy_source_type').val(),
+            clear_credentials: $('#clear_credentials').prop('checked') ? 1 : 0,
             api_url: $('#proxy_api_url').val(),
             api_key: $('#proxy_api_key').val(),
             protocol: $('#proxy_protocol').val(),
@@ -376,6 +381,7 @@
         $('#proxy_name').val('');
         $('#proxy_smart_paste').val('');
         $('#proxy_source_type').val('manual');
+        $('#clear_credentials').prop('checked', false);
         $('#proxy_api_url').val('');
         $('#proxy_api_key').val('');
         $('#proxy_protocol').val('socks5');
@@ -412,13 +418,14 @@
         $('#proxy_id').val(row.data('id'));
         $('#proxy_name').val(row.data('name'));
         $('#proxy_source_type').val(row.data('source-type') || 'manual');
-        $('#proxy_api_url').val(row.data('api-url') || '');
-        $('#proxy_api_key').val(row.data('api-key') || '');
+        $('#clear_credentials').prop('checked', false);
+        $('#proxy_api_url').val('');
+        $('#proxy_api_key').val('');
         $('#proxy_protocol').val(row.data('protocol') || 'socks5');
         $('#proxy_address').val(row.data('address'));
         $('#proxy_port').val(row.data('port'));
         $('#proxy_username').val(row.data('username'));
-        $('#proxy_password').val(row.data('password'));
+        $('#proxy_password').val('');
         $('#proxy_enabled').prop('checked', row.data('enabled') == 1);
         $('#proxy_default').prop('checked', row.data('default') == 1);
         updateProxySourceFields();
@@ -429,6 +436,8 @@
             method: 'POST',
             url: '/user/proxy/api/test',
             data: {
+                proxy_id: $('#proxy_id').val(),
+                clear_credentials: $('#clear_credentials').prop('checked') ? 1 : 0,
                 api_url: $('#proxy_api_url').val(),
                 api_key: $('#proxy_api_key').val(),
                 protocol: $('#proxy_protocol').val(),

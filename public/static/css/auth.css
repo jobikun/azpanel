@@ -1,0 +1,196 @@
+:root {
+    --ink: #16243b;
+    --muted: #63758c;
+    --accent: #2563eb;
+    --border: #d4deed;
+    --radius: 9px;
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink);
+}
+
+* { box-sizing: border-box; }
+body {
+    display: grid;
+    grid-template-columns: 49% 1fr;
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100svh;
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: 30px; line-height: 1.35; }
+a { color: var(--accent); text-decoration: none; font-weight: 500; }
+a:hover { text-decoration: underline; }
+button, input { font: inherit; color: inherit; }
+button { padding: 0; cursor: pointer; border: none; background: none; }
+button:disabled { cursor: wait; opacity: .65; }
+:focus-visible { outline: 3px solid #81abff; outline-offset: 3px; }
+.symbols { display: none; }
+svg {
+    width: 19px;
+    height: 19px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.showcase {
+    display: grid;
+    position: relative;
+    place-items: center;
+    color: white;
+    background:
+        radial-gradient(ellipse at 20% 2%, #438dff 0%, transparent 66%),
+        linear-gradient(150deg, #2772f4, #194cd7 66%, #0b329e);
+    overflow: hidden;
+}
+.showcase::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(circle, #cbe3ff50 .8px, transparent 1.2px);
+    background-size: 24px 24px;
+    mask-image: linear-gradient(135deg, transparent 8%, black 34%, transparent 66%, black);
+}
+.brand {
+    position: absolute;
+    top: clamp(24px, 5vh, 56px);
+    left: clamp(32px, 4vw, 72px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: inherit;
+    font-size: 24px;
+    font-weight: 680;
+    line-height: 1.25;
+    letter-spacing: -.5px;
+    max-width: 85%;
+    overflow-wrap: anywhere;
+}
+.brand:hover { text-decoration: none; }
+.brand span { display: flex; border-radius: 11px; background: white; padding: 5px; }
+.scene {
+    text-align: center;
+    width: 100%;
+    margin: 104px auto 72px;
+    isolation: isolate;
+}
+.scene img {
+    display: block;
+    width: min(115%, 91vh, 900px);
+    height: auto;
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+}
+.scene h2 {
+    margin: clamp(4px, 1.5vh, 20px) 0 10px;
+    font-size: clamp(24px, 2vw, 32px);
+    letter-spacing: .04em;
+    font-weight: 600;
+}
+.scene p { font-size: clamp(13px, 1.08vw, 17px); color: #deebff; word-spacing: .2em; }
+
+main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 0 40px;
+}
+.auth-panel { width: min(100%, 392px); margin: auto; padding: 64px 0; }
+.intro { margin: 8px 0 32px; color: var(--muted); font-size: 15px; }
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.field { display: grid; gap: 8px; min-width: 0; }
+.field label { font-weight: 550; }
+.control { display: flex; align-items: center; position: relative; }
+.control > svg { position: absolute; left: 14px; color: #8596ad; pointer-events: none; }
+input:not([type=checkbox]) {
+    width: 100%;
+    min-width: 0;
+    height: 46px;
+    background: white;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    font-size: 15px;
+    padding: 0 14px;
+    transition: box-shadow .15s, border-color .15s;
+}
+input::placeholder { color: #8b99ae; }
+.control input:not([type=checkbox]) { padding: 0 44px 0 43px; }
+input:not([type=checkbox]):focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px #2563eb18;
+    outline: none;
+}
+.reveal {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    right: 2px;
+    width: 42px;
+    height: 42px;
+    border-radius: var(--radius);
+    color: var(--muted);
+}
+.reveal:hover { color: var(--accent); }
+.reveal[aria-pressed=false] path { display: none; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.options { margin-top: -2px; color: #465973; }
+.options a { margin-left: auto; }
+.options label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+input[type=checkbox] { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+#request_code {
+    flex: 0 0 116px;
+    font-weight: 500;
+    height: 46px;
+    background: #f0f6ff;
+    color: #1853cb;
+    border: 1px solid #c4d9ff;
+    border-radius: var(--radius);
+}
+#request_code:hover { background: #e7f1ff; }
+.captcha { flex: 0 0 auto; border-radius: var(--radius); overflow: hidden; }
+.captcha img { display: block; height: 46px; max-width: 37vw; }
+#feedback { color: #b62437; }
+#feedback.success { color: #147257; }
+#feedback:empty { display: none; }
+.primary {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    height: 48px;
+    border-radius: var(--radius);
+    font-size: 16px;
+    font-weight: 600;
+    color: white;
+    background: var(--accent);
+    box-shadow: 0 4px 8px #0c50d51a;
+    transition: background-color .18s;
+}
+.primary:hover { background: #1755d7; }
+.other { text-align: center; color: var(--muted); margin-top: 24px; }
+.other a { margin-left: 4px; }
+footer { margin: -36px auto 16px; font-size: 12px; line-height: 20px; text-align: center; color: var(--muted); }
+footer:empty { display: none; }
+footer a { color: inherit; }
+
+@media (max-height: 760px) {
+    .auth-panel { padding: 42px 0 56px; }
+    form { gap: 16px; }
+    .scene { margin: 84px auto 40px; }
+    .intro { margin-bottom: 22px; }
+}
+@media (max-width: 860px) {
+    body { display: flex; flex-direction: column; }
+    .scene, .showcase::before { display: none; }
+    .showcase { background: none; color: var(--ink); padding: 30px 24px 0; }
+    .brand { position: static; font-size: 22px; width: min(100%, 392px); max-width: none; gap: 10px; }
+    .brand span { padding: 0; }
+    main { flex: 1; padding: 0 24px; }
+    h1 { font-size: 27px; }
+    input:not([type=checkbox]) { font-size: 16px; }
+    .auth-panel { padding: 42px 0 80px; }
+}

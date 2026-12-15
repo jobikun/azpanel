@@ -27,7 +27,8 @@ foreach (['version' => 'test', 'custom_text' => '', 'custom_script' => ''] as $i
     $app->db->table('config')->insert(['item' => $item, 'value' => $value, 'type' => 'string']);
 }
 $app->db->execute('CREATE TABLE user_proxy (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, enabled INTEGER)');
-$app->db->execute('CREATE TABLE user (id INTEGER PRIMARY KEY, personalise TEXT, passwd TEXT)');
+$app->db->execute('CREATE TABLE user (id INTEGER PRIMARY KEY, personalise TEXT, passwd TEXT, status INTEGER DEFAULT 1, is_admin INTEGER DEFAULT 0, email TEXT)');
+$app->db->execute('INSERT INTO user(id) VALUES(1),(2)');
 chdir($root . '/public');
 $passed = 0;
 $failed = 0;
@@ -156,7 +157,7 @@ class QuickCreateTestController extends app\controller\UserGcpServer
 integration('Quick endpoint uses current owner profile and ignores submitted password/config', function () use ($app) {
     global $quickHistory;
     $password = 'OwnerProfileAa123!';
-    $app->db->table('user')->insert(['id' => 1, 'personalise' => json_encode(['vm_default_credentials' => $password]), 'passwd' => 'PANEL_LOGIN_HASH']);
+    $app->db->table('user')->where('id', 1)->update(['personalise' => json_encode(['vm_default_credentials' => $password]), 'passwd' => 'PANEL_LOGIN_HASH']);
     $data = payload(controller(QuickCreateTestController::class, 'POST', ['account_id' => 1, 'user_id' => 2, 'password' => 'BrowserPasswordAa123!', 'zone' => 'us-west1-b', 'machine_type' => 'n2-standard-96'])->quickCreate());
     verify($data['status'] === '1', $data['content']);
     $body = json_decode((string) $quickHistory[1]['request']->getBody(), true);

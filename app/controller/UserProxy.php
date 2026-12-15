@@ -4,10 +4,17 @@ namespace app\controller;
 
 use app\model\UserProxy as UserProxyModel;
 use think\facade\Db;
+use app\service\PublicEndpoint;
 use think\facade\View;
 
 class UserProxy extends UserBase
 {
+    private static function safeError(\Throwable $error): string
+    {
+        return in_array(get_class($error), [\InvalidArgumentException::class, \RuntimeException::class], true)
+            ? htmlspecialchars($error->getMessage(), ENT_QUOTES) : '操作失败，请检查代理配置及网络';
+    }
+
     public function index()
     {
         $has_protocol = $this->ensureProtocolColumn();
@@ -23,8 +30,8 @@ class UserProxy extends UserBase
             $proxy->source_type = $has_api_columns
                 ? ProxyController::normalizeProxySourceType((string) ($proxy->source_type ?? 'manual'))
                 : 'manual';
-            $proxy->api_url = $has_api_columns ? (string) ($proxy->api_url ?? '') : '';
-            $proxy->api_key = $has_api_columns ? (string) ($proxy->api_key ?? '') : '';
+            $proxy->api_host = $has_api_columns ? (parse_url((string) $proxy->api_url, PHP_URL_HOST) ?: '') : '';
+            $proxy->hidden(['password', 'api_url', 'api_key']);
         }
 
         View::assign([
@@ -40,7 +47,7 @@ class UserProxy extends UserBase
         try {
             $has_protocol = $this->ensureProtocolColumn();
             $has_api_columns = $this->ensureApiColumns();
-            $this->validateInput();
+            [$url, $apiKey, $password] = $this->validateInput();
             $this->assertProtocolColumnAvailable($has_protocol);
             $this->assertApiColumnsAvailable($has_api_columns);
 
@@ -57,13 +64,13 @@ class UserProxy extends UserBase
             }
             if ($has_api_columns) {
                 $proxy->source_type = $source_type;
-                $proxy->api_url = $source_type === 'api' ? trim(input('api_url/s', '')) : '';
-                $proxy->api_key = $source_type === 'api' ? trim(input('api_key/s', '')) : '';
+                $proxy->api_url = $url;
+                $proxy->api_key = $apiKey;
             }
             $proxy->address = $source_type === 'api' ? '' : trim(input('address/s'));
             $proxy->port = $source_type === 'api' ? 0 : input('port/d');
             $proxy->username = $source_type === 'api' ? '' : trim(input('username/s', ''));
-            $proxy->password = $source_type === 'api' ? '' : trim(input('password/s', ''));
+            $proxy->password = $password;
             $proxy->enabled = input('enabled/d', 1);
             $proxy->is_default = input('is_default/d', 0);
             $proxy->created_at = time();
@@ -72,7 +79,7 @@ class UserProxy extends UserBase
 
             return json(Tools::msg('1', '保存成功', '代理已保存'));
         } catch (\Throwable $e) {
-            return json(Tools::msg('0', '保存失败', $e->getMessage()));
+            return json(Tools::msg('0', '保存失败', self::safeError($e)));
         }
     }
 
@@ -102,7 +109,7 @@ class UserProxy extends UserBase
                 return json(Tools::msg('1', '切换成功', '代理状态已更新'));
             }
 
-            $this->validateInput();
+            [$url, $apiKey, $password] = $this->validateInput($proxy);
             $this->assertProtocolColumnAvailable($has_protocol);
             $this->assertApiColumnsAvailable($has_api_columns);
             if (input('is_default/d') === 1) {
@@ -116,13 +123,13 @@ class UserProxy extends UserBase
             }
             if ($has_api_columns) {
                 $proxy->source_type = $source_type;
-                $proxy->api_url = $source_type === 'api' ? trim(input('api_url/s', '')) : '';
-                $proxy->api_key = $source_type === 'api' ? trim(input('api_key/s', '')) : '';
+                $proxy->api_url = $url;
+                $proxy->api_key = $apiKey;
             }
             $proxy->address = $source_type === 'api' ? '' : trim(input('address/s'));
             $proxy->port = $source_type === 'api' ? 0 : input('port/d');
             $proxy->username = $source_type === 'api' ? '' : trim(input('username/s', ''));
-            $proxy->password = $source_type === 'api' ? '' : trim(input('password/s', ''));
+            $proxy->password = $password;
             $proxy->enabled = input('enabled/d', 1);
             $proxy->is_default = input('is_default/d', 0);
             $proxy->updated_at = time();
@@ -130,7 +137,7 @@ class UserProxy extends UserBase
 
             return json(Tools::msg('1', '保存成功', '代理已更新'));
         } catch (\Throwable $e) {
-            return json(Tools::msg('0', '保存失败', $e->getMessage()));
+            return json(Tools::msg('0', '保存失败', self::safeError($e)));
         }
     }
 
@@ -145,36 +152,57 @@ class UserProxy extends UserBase
             $proxy->delete();
             return json(Tools::msg('1', '删除成功', '代理已删除'));
         } catch (\Throwable $e) {
-            return json(Tools::msg('0', '删除失败', $e->getMessage()));
+            return json(Tools::msg('0', '删除失败', self::safeError($e)));
         }
     }
 
-    private function validateInput(): void
+    /** Empty fields keep the current secrets only for the original destination. */
+    private function validateInput(?UserProxyModel $current = null): array
     {
-        if (trim(input('name/s')) === '') {
+        if (trim(input('name/s', '')) === '') {
             throw new \InvalidArgumentException('代理名称不能为空');
         }
-
-        $source_type = ProxyController::normalizeProxySourceType((string) input('source_type/s', 'manual'));
-        if ($source_type === 'api') {
-            $api_url = trim(input('api_url/s', ''));
-            $api_key = trim(input('api_key/s', ''));
-            if ($api_url === '' && $api_key !== '') {
-                return; // 仅填 API Key 时默认使用 Webshare 列表接口
-            }
-            if (!filter_var($api_url, FILTER_VALIDATE_URL) || !preg_match('/^https?:\/\//i', $api_url)) {
-                throw new \InvalidArgumentException('代理 API URL 必须是 http 或 https 地址（Webshare 可只填 API Key）');
-            }
-            return;
+        $source = ProxyController::normalizeProxySourceType(input('source_type/s', 'manual'));
+        if ($source === 'api') {
+            [$url, $key] = $this->apiCredentials($current);
+            $parts = PublicEndpoint::validateUrl($url ?: ProxyController::WEBSHARE_LIST_URL, 'proxy');
+            PublicEndpoint::resolve($parts['host']);
+            return [$url, $key, ''];
         }
 
-        ProxyController::createProxyUrl(
-            input('protocol/s', 'socks5'),
-            input('address/s'),
-            input('port/d'),
-            input('username/s', ''),
-            input('password/s', '')
-        );
+        $address = trim(input('address/s', ''));
+        $port = input('port/d');
+        $username = trim(input('username/s', ''));
+        $protocol = ProxyController::normalizeProxyProtocol(input('protocol/s', 'socks5'));
+        $password = input('password/s', '');
+        if ($current && $password === '' && !empty($current->password) && !input('clear_credentials/d', 0)) {
+            if ($address !== $current->address || $port !== (int) $current->port
+                || $protocol !== ($current->protocol ?? 'socks5') || $username !== (string) $current->username) {
+                throw new \InvalidArgumentException('更换代理或用户名时请重新填写密码，或勾选清除凭据');
+            }
+            $password = $current->password;
+        }
+        ProxyController::createProxyUrl($protocol, $address, $port, $username, $password);
+        return ['', '', $password];
+    }
+
+    private function apiCredentials(?UserProxyModel $current): array
+    {
+        $url = trim(input('api_url/s', ''));
+        $key = trim(input('api_key/s', ''));
+        if ($current && ($current->source_type ?? '') === 'api' && !input('clear_credentials/d', 0)) {
+            $url = $url ?: (string) $current->api_url;
+            if ($key === '' && !empty($current->api_key)) {
+                if ($url !== (string) $current->api_url) {
+                    throw new \InvalidArgumentException('变更 API 地址时请重新填写密钥，或勾选清除凭据');
+                }
+                $key = $current->api_key;
+            }
+        }
+        if ($url === '' && $key === '') {
+            throw new \InvalidArgumentException('请填写 HTTPS API 地址或 Webshare API Key');
+        }
+        return [$url, $key];
     }
 
     private function assertProtocolColumnAvailable(bool $has_protocol): void
@@ -313,16 +341,12 @@ class UserProxy extends UserBase
                 $detail .= '，跳过重复 ' . $duplicated . ' 条';
             }
             if ($failed !== []) {
-                $samples = array_map(
-                    static fn ($line) => htmlspecialchars(mb_substr($line, 0, 80), ENT_QUOTES),
-                    array_slice($failed, 0, 5)
-                );
-                $detail .= '，无法解析 ' . count($failed) . ' 行：<br>' . implode('<br>', $samples);
+                $detail .= '，无法解析或非公网地址 ' . count($failed) . ' 行';
             }
 
             return json(Tools::msg($imported > 0 ? '1' : '0', '导入完成', $detail));
         } catch (\Throwable $e) {
-            return json(Tools::msg('0', '导入失败', $e->getMessage()));
+            return json(Tools::msg('0', '导入失败', self::safeError($e)));
         }
     }
 
@@ -368,7 +392,7 @@ class UserProxy extends UserBase
 
             return json(Tools::msg($imported > 0 ? '1' : '0', '导入完成', $detail));
         } catch (\Throwable $e) {
-            return json(Tools::msg('0', '导入失败', $e->getMessage()));
+            return json(Tools::msg('0', '导入失败', self::safeError($e)));
         }
     }
 
@@ -441,11 +465,13 @@ class UserProxy extends UserBase
     public function testApi()
     {
         try {
-            $proxy = ProxyController::fetchProxyFromApi(
-                trim(input('api_url/s', '')),
-                (string) input('protocol/s', 'socks5'),
-                trim(input('api_key/s', ''))
-            );
+            $id = input('proxy_id/d', 0);
+            $current = $id > 0 ? UserProxyModel::where('user_id', session('user_id'))->find($id) : null;
+            if ($id > 0 && !$current) {
+                throw new \InvalidArgumentException('代理不存在');
+            }
+            [$url, $key] = $this->apiCredentials($current);
+            $proxy = ProxyController::fetchProxyFromApi($url, input('protocol/s', 'socks5'), $key);
             $proxy_url = ProxyController::createProxyUrl(
                 $proxy['protocol'],
                 $proxy['address'],
@@ -455,18 +481,22 @@ class UserProxy extends UserBase
             );
             $client = ProxyController::createGuzzleClient($proxy_url, [
                 'timeout' => 8,
+                'allow_redirects' => false,
                 'connect_timeout' => 5,
             ]);
             $response = $client->request('GET', 'https://myip.ipip.net');
+            if ($response->getStatusCode() < 200 || $response->getStatusCode() >= 300) {
+                throw new \RuntimeException('代理连接测试失败');
+            }
 
             return json([
                 'status' => true,
-                'msg' => 'API 返回代理：' . $proxy['address'] . ':' . $proxy['port'] . "\n" . $response->getBody()->getContents(),
+                'msg' => 'API 已返回有效代理，连接测试成功',
             ]);
         } catch (\Throwable $e) {
             return json([
                 'status' => false,
-                'msg' => $e->getMessage(),
+                'msg' => self::safeError($e),
             ]);
         }
     }

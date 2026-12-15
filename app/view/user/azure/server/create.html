@@ -1,892 +1,157 @@
 {include file="../app/view/user/header.html" title="Azure 创建虚拟机" /}
-
-<main class="az-main az-cloud-page az-provider-azure">
-    <div class="az-page-head">
-        <div class="az-page-heading">
-            <span class="az-provider-icon"><i class="mdui-icon material-icons">add_to_queue</i></span>
-            <div>
-                <p class="az-page-kicker">Microsoft Azure</p>
-                <h1 class="az-page-title">创建 Azure 虚拟机</h1>
-                <p class="az-page-subtitle">配置订阅、镜像、规格、网络和初始化脚本。</p>
-            </div>
+<link rel="stylesheet" href="/static/css/azure-create.css?v=20261215">
+<main class="az-main av-create" data-token="{:session('cloud_csrf')}">
+    <header class="page-line">
+        <h1><img src="/static/img/azure.svg" alt="">创建 Azure 虚拟机</h1>
+        <a href="/user/server/azure">返回虚拟机列表</a>
+    </header>
+    {if count($accounts) === 0}
+    <div class="av-notice">暂无可用订阅。请先<a href="/user/azure/create">添加 Azure 账户</a>或在<a href="/user/azure">账户管理</a>中同步订阅状态。</div>
+    {/if}
+    <div class="av-columns">
+        <div class="av-stack" id="av-settings">
+            <section class="box">
+                <h2><span>1</span>基本信息</h2>
+                <div class="av-fields">
+                    <label>订阅账户
+                        <select id="vm_account">
+                            {if empty($designated_account)}
+                            {volist name="accounts" id="account"}
+                            <option value="{$account->id}" data-proxy-id="{$account->proxy_id}">{$account->az_email} · #{$account->id}</option>
+                            {/volist}
+                            {else /}
+                            <option value="{$designated_account->id}" data-proxy-id="{$designated_account->proxy_id}">{$designated_account->az_email} · #{$designated_account->id}</option>
+                            {/if}
+                        </select>
+                    </label>
+                    <label>部署地区
+                        <select id="vm_location" data-default="{$personalise.vm_location ?? ''}">
+                            {volist name="locations" id="location"}<option value="{$key}">{$location} · {$key}</option>{/volist}
+                        </select>
+                    </label>
+                    <label>虚拟机名称<input id="vm_name" placeholder="web-01, web-02" required></label>
+                    <label>列表备注（选填）<input id="vm_remark" placeholder="留空沿用虚拟机名称"></label>
+                    <small class="wide">可使用字母、数字和连字符。批量创建时用英文逗号分隔多个名称，备注与名称一一对应。
+                        {if !empty($designated_account)}<a href="/user/server/azure/create">切换账户</a>{/if}
+                    </small>
+                </div>
+            </section>
+            <section class="box">
+                <h2><span>2</span>镜像与计算规格<button class="av-link" id="load_available_models">刷新规格</button></h2>
+                <div class="av-fields">
+                    <label>操作系统
+                        <select id="vm_image" data-default="{$personalise.vm_image ?? ''}">
+                            {volist name="images" id="image"}<option value="{$key}">{$image.display}</option>{/volist}
+                        </select>
+                    </label>
+                    <label>规格范围<select id="vm_scope"><option value="common">常用规格</option><option value="all">全部兼容的 x64 规格</option></select></label>
+                    <label>虚拟机规格<select id="vm_size" data-default="{$personalise.vm_size ?? ''}"><option value="">请选择订阅账户</option></select></label>
+                    <label>配额预检查<select id="create_check"><option value="1">开启</option><option value="0">跳过配额预检查</option></select></label>
+                    <small id="av-size-status" class="wide" role="status"></small>
+                </div>
+                <div class="av-fields av-divider">
+                    <label>系统盘容量<select id="vm_disk_size" data-default="{$personalise.vm_disk_size ?? ''}">
+                        {foreach $disk_sizes as $disk_size}<option value="{$disk_size}">{$disk_size} GiB</option>{/foreach}
+                    </select></label>
+                    <label>托管磁盘类型<select id="vm_disk_type">
+                        <option value="auto">Azure 默认</option>
+                        <option value="StandardSSD_LRS">标准 SSD · LRS</option>
+                        <option value="Premium_LRS">高级 SSD · LRS</option>
+                        <option value="Standard_LRS">标准 HDD · LRS</option>
+                    </select></label>
+                    <label>主机缓存<select id="vm_cache">
+                        <option value="auto">Azure 默认</option><option value="ReadOnly">只读</option>
+                        <option value="ReadWrite">读写</option><option value="None">无缓存</option>
+                    </select></label>
+                    <label>托管启动诊断<select id="vm_diagnostics"><option value="0">关闭</option><option value="1">启用</option></select></label>
+                    <small class="wide">磁盘单独计费，高级 SSD 需要规格支持 Premium I/O。删除虚拟机时，新建的系统盘、网卡及公网 IP 默认随之删除。</small>
+                </div>
+            </section>
+            <section class="box">
+                <h2><span>3</span>管理员与网络</h2>
+                <div class="av-fields">
+                    <label>管理员用户名<input id="vm_user" value="{$personalise.vm_default_identity ?? ''}" required></label>
+                    <label>登录方式<select id="vm_ssh_key">
+                        <option value="default">个人资料默认密码</option>
+                        <option value="0">指定密码</option>
+                        {if !empty($ssh_key)}<option value="{$ssh_key->id}">SSH · {$ssh_key->name}</option>{/if}
+                    </select></label>
+                    <div id="av-password" class="wide" hidden>
+                        <label for="vm_passwd">密码（12–72 位，包含大小写字母和数字）</label>
+                        <input id="vm_passwd" type="password" autocomplete="new-password">
+                        <button type="button" class="show-secret" data-reveal="vm_passwd">显示</button>
+                    </div>
+                    <small class="wide">请避开 root、admin、ubuntu 等保留用户名。可到<a href="/user/profile#personalize-config" target="_blank" rel="noopener">个人资料</a>设置默认密码和 SSH 密钥。</small>
+                </div>
+                <div class="av-fields av-divider">
+                    <label>公网入站规则<select id="vm_inbound">
+                        <option value="admin">仅管理端口</option>
+                        <option value="https">管理端口 + HTTPS</option>
+                        <option value="web">管理端口 + HTTP、HTTPS</option>
+                        <option value="custom">管理端口 + 自定义 TCP 端口</option>
+                        <option value="closed">不允许公网入站</option>
+                    </select></label>
+                    <label id="av-source">管理来源 IPv4 / CIDR<input id="vm_source" placeholder="填写实际出口地址或网段"></label>
+                    <label id="av-ports" hidden>额外公网 TCP 端口<input id="vm_ports" placeholder="80,443,8080"></label>
+                    <small id="av-inbound-hint" class="wide"></small>
+                    <label>公网地址<select id="create_ipv6"><option value="0">静态 IPv4</option><option value="1">静态 IPv4 + IPv6</option></select></label>
+                    <label>流量控制<select id="vm_traffic_rule">
+                        <option value="0">不使用流控</option>
+                        {volist name="traffic_rules" id="traffic_rule"}<option value="{$traffic_rule->id}">{$traffic_rule->name}</option>{/volist}
+                    </select></label>
+                    <small class="wide" id="av-ipv6" hidden>启用 IPv6 后，面板的 IPv4 更换操作可能受限。</small>
+                </div>
+            </section>
+            <section class="box">
+                <h2><span>4</span>标签与初始化</h2>
+                <div class="av-fields">
+                    <label class="wide">虚拟机标签（选填，每行一个）<textarea id="vm_tags" rows="2" placeholder="env=production&#10;project=website"></textarea></label>
+                    <label class="wide av-linux">Linux 初始化脚本（选填）<textarea id="vm_script" rows="4" spellcheck="false" placeholder="#!/bin/bash">{$personalise.vm_default_script ?? ''}</textarea></label>
+                    <small class="wide av-linux">脚本会通过 customData 发送到主机。请使用支持 cloud-init 的镜像，勿填写长期密钥。</small>
+                    <label class="wide av-linux"><input type="checkbox" id="nyanpass_enable"> 启动时安装 nyanpass 被控端</label>
+                </div>
+                <div id="nyanpass_options" class="av-fields" hidden>
+                    <label>面板地址<input id="nyanpass_url" type="url" placeholder="https://ny.example.com"></label>
+                    <label>通信密钥<input id="nyanpass_token" type="password" autocomplete="new-password"></label>
+                    <small class="wide">会在虚拟机执行第三方安装脚本，通信密钥将随脚本传送。请确认信任来源。</small>
+                </div>
+            </section>
+            <details class="box">
+                <summary>API 代理与区域检查</summary>
+                <div class="av-fields">
+                    <label>请求代理<select id="proxy_mode">
+                        <option value="account">跟随账户绑定</option><option value="none">不使用代理</option>
+                        <option value="default">默认代理池</option>
+                        {volist name="proxies" id="proxy"}<option value="pool:{$proxy.id}">{$proxy.name} · {:strtoupper($proxy.protocol)}</option>{/volist}
+                        <option value="manual">手动填写</option>
+                    </select></label>
+                    <label class="av-manual" hidden>协议<select id="proxy_protocol"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select></label>
+                    <label class="av-manual" hidden>地址<input id="socks5_address"></label>
+                    <label class="av-manual" hidden>端口<input id="socks5_port" type="number" min="1" max="65535"></label>
+                    <label class="av-manual" hidden>代理用户（选填）<input id="socks5_user"></label>
+                    <label class="av-manual" hidden>代理密码（选填）<input id="socks5_passwd" type="password" autocomplete="new-password"></label>
+                    <div class="wide actions"><button type="button" class="btnx" id="test_socks5">测试代理</button>
+                    <button type="button" class="btnx" id="check_malaysiawest">检查 Malaysia West</button></div>
+                </div>
+            </details>
         </div>
+        <aside class="box" aria-label="配置摘要">
+            <h2>配置摘要</h2>
+            <dl id="av-summary"></dl>
+            <div class="av-divider">
+                <div class="actions"><b>计算费用参考</b><button class="av-link" id="query_price">查询单价</button></div>
+                <p id="av-price" role="status">请选择规格后查询</p>
+                <small>只估算按需计算费用，未含磁盘、公网 IP、流量、许可附加费与税费。实际金额以 Azure 账单为准。</small>
+            </div>
+            <button class="btnx primary" id="create" disabled>检查并创建</button>
+        </aside>
     </div>
-
-            <div class="mdui-typo">
-                <div class="mdui-panel" mdui-panel>
-                    <div class="mdui-panel-item">
-                        <div class="mdui-panel-item-header">
-                            <div class="mdui-panel-item-title">使用说明</div>
-                            <i class="mdui-panel-item-arrow mdui-icon material-icons">keyboard_arrow_down</i>
-                        </div>
-                        <div class="mdui-panel-item-body">
-                            <ul>
-                                <li>归属账户默认使用最新添加的</li>
-                                <li>只显示订阅状态为 <code>Enabled</code> 的账户</li>
-                                <li>你可以在 <a href="/user/profile">个人资料</a> 页设置各项开机默认参数</li>
-                                <li>创建多个虚拟机时，备注和名称的填写需使用英文逗号分隔</li>
-                                <li>不能使用这些用户名：<code>root</code>, <code>admin</code>, <code>centos</code>,
-                                    <code>debian</code>,
-                                    <code>ubuntu</code>
-                                </li>
-                                <li>创建 <code>D,F</code> 系列虚拟机时，默认启用 <code>Accelerated Networking</code></li>
-                                <li>密码必须包含小写字母、大写字母、数字和特殊符号这四个组成部分中的三个，长度大于 12 且小于 72</li>
-                                <li>查询价格功能用于获取当前选择地区和规格的虚拟机价格</li>
-                            </ul>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="mdui-card mdui-m-t-2" style="overflow: visible">
-                <div class="mdui-card-content mdui-container">
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">flag</i>
-                            <label class="mdui-textfield-label">虚拟机名称（必填，创建多个时用英文逗号分隔）</label>
-                            <input class="mdui-textfield-input" id="vm_name" required>
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">bookmark</i>
-                            <label class="mdui-textfield-label">列表备注（选填，留空时沿用虚拟机名称设置）</label>
-                            <input class="mdui-textfield-input" id="vm_remark">
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">assignment_ind</i>
-                            <label class="mdui-textfield-label">用户名</label>
-                            <input class="mdui-textfield-input" id="vm_user" value="{$personalise.vm_default_identity}">
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">vpn_key</i>
-                            <label class="mdui-textfield-label">密码</label>
-                            <input class="mdui-textfield-input" id="vm_passwd"
-                                value="{$personalise.vm_default_credentials}">
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-textfield mdui-textfield-floating-label">
-                            <i class="mdui-icon material-icons">code</i>
-                            <label class="mdui-textfield-label">bash 脚本（可不填）</label>
-                            <textarea class="mdui-textfield-input" id="vm_script"
-                                rows="15">{$personalise.vm_default_script ?? ''}</textarea>
-                        </div>
-                        <p class="mdui-col-md-12 mdui-typo">
-                            * 默认脚本的运行身份是普通用户，部分命令需要加上 <code>sudo</code> 才能成功执行。
-                            如想启用 <code>root</code> 账户登录，请参考 <a href="/user/docs" target="view_window">文档</a> 设置
-                        </p>
-                        <div class="mdui-m-t-2">
-                            <label class="mdui-checkbox">
-                                <input type="checkbox" id="nyanpass_enable"/>
-                                <i class="mdui-checkbox-icon"></i> 开机自动安装 nyanpass 被控端
-                            </label>
-                        </div>
-                        <div id="nyanpass_options" style="display:none">
-                            <div class="mdui-textfield">
-                                <label class="mdui-textfield-label">nyanpass 面板地址（-u）</label>
-                                <input class="mdui-textfield-input" id="nyanpass_url" placeholder="https://ny.example.com"/>
-                            </div>
-                            <div class="mdui-textfield">
-                                <label class="mdui-textfield-label">通信密钥（-t）</label>
-                                <input class="mdui-textfield-input" id="nyanpass_token" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"/>
-                            </div>
-                            <p class="mdui-typo">* 勾选后新机器开机会自动安装并对接到该面板，节点名取主机名。地址与密钥会记住，下次免填。</p>
-                        </div>
-                    </div>
-                    <div class="mdui-col-sm-12 mdui-col-md-6">
-                        <div class="mdui-m-t-2">
-                            地区：<select id="vm_location" class="mdui-select" mdui-select>
-                                {volist name="locations" id="location"}
-                                <option value="{$key}">{$location}</option>
-                                {/volist}
-                            </select>
-                        </div>
-                        <div class="mdui-m-t-2">
-                            规格：<select id="vm_size">
-                                {volist name="sizes" id="size"}
-                                <option value="{$key}">
-                                    {:str_replace('Standard_', '', $key)} {$size.cpu}C_{$size.memory}G
-                                    ({:round($size.cost, 1)} USD /
-                                    Month)
-                                </option>
-                                {/volist}
-                            </select>
-                        </div>
-                        {if empty($designated_account)}
-                        <div class="mdui-m-t-2">
-                            归属：<select id="vm_account" class="mdui-select" mdui-select>
-                                {volist name="accounts" id="account"}
-                                <option value="{$account->id}" data-proxy-id="{$account->proxy_id}">{$account->az_email}</option>
-                                {/volist}
-                            </select>
-                        </div>
-                        {else /}
-                        <div>
-                            <p class="mdui-typo">
-                                <span style="color: red">你正在使用指定账户创建模式，该模式下无法选择其他账户</span>。退出模式请 <a
-                                    href="/user/server/azure/create">点击此处</a>
-                            </p>
-                        </div>
-                        <div class="mdui-m-t-2">
-                            归属：
-                            <select id="vm_account" class="mdui-select" mdui-select>
-                                <option value="{$designated_account->id}" data-proxy-id="{$designated_account->proxy_id}">{$designated_account->az_email}</option>
-                            </select>
-                        </div>
-                        {/if}
-                        <div class="mdui-row">
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-m-t-2">
-                                    镜像：<select id="vm_image" class="mdui-select" mdui-select>
-                                        {volist name="images" id="image"}
-                                        <option value="{$key}">{$image.display}</option>
-                                        {/volist}
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="mdui-row">
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-m-t-2 ">
-                                    存储：<select id="vm_disk_size" class="mdui-select" mdui-select>
-                                        {foreach $disk_sizes as $disk_size}
-                                        <option value="{$disk_size}">{$disk_size} GB</option>
-                                        {/foreach}
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="mdui-row">
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-m-t-2">
-                                    流控：
-                                    <select id="vm_traffic_rule" class="mdui-select" mdui-select>
-                                        <option value="0">不使用</option>
-                                        {volist name="traffic_rules" id="traffic_rule"}
-                                        <option value="{$traffic_rule->id}">{$traffic_rule->name}</option>
-                                        {/volist}
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-12">
-                                <div class="mdui-m-t-2">
-                                    密钥：
-                                    <select id="vm_ssh_key" class="mdui-select" mdui-select>
-                                        <option value="0">不使用</option>
-                                        {if !empty($ssh_key)}
-                                        <option value="{$ssh_key->id}">{$ssh_key->name}</option>
-                                        {/if}
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-4">
-                                <div class="mdui-m-t-2">
-                                    检查：
-                                    <select id="create_check" class="mdui-select" mdui-select>
-                                        <option value="1">执行</option>
-                                        <option value="0">忽略</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="mdui-col-sm-12 mdui-col-md-8">
-                                <div class="mdui-m-t-2">
-                                    IPv6：
-                                    <select id="create_ipv6" class="mdui-select" mdui-select>
-                                        <option value="0">不创建</option>
-                                        <option value="1">创建</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div class="mdui-typo">
-                    <div class="mdui-panel" mdui-panel>
-                        <div class="mdui-panel-item">
-                            <div class="mdui-panel-item-header">
-                                <div class="mdui-panel-item-title">代理</div>
-                                <i class="mdui-panel-item-arrow mdui-icon material-icons">keyboard_arrow_down</i>
-                            </div>
-                            <div class="mdui-panel-item-body">
-                                <div class="mdui-col-sm-12 mdui-col-md-12">
-                                    <div class="mdui-m-t-2">
-                                        代理来源：<select id="proxy_mode" style="height:36px;min-width:320px;border:0;border-bottom:1px solid rgba(0,0,0,.42);background:transparent;outline:none">
-                                            <option value="account" selected>跟随账号绑定代理（默认）</option>
-                                            <option value="none">不使用代理</option>
-                                            <option value="default">使用默认代理池</option>
-                                            {volist name="proxies" id="proxy"}
-                                            <option value="pool:{$proxy.id}" data-protocol="{$proxy.protocol}" data-address="{$proxy.address}" data-port="{$proxy.port}" data-user="{$proxy.username}" data-passwd="{$proxy.password}" data-default="{$proxy.is_default}">{$proxy.name} - [{:strtoupper($proxy.protocol)}{if $proxy.source_type == 'api'} API{/if}] {if $proxy.source_type == 'api'}API{else /}{$proxy.address}:{$proxy.port}{/if}{if $proxy.is_default == 1}（默认）{/if}</option>
-                                            {/volist}
-                                            <option value="manual">手动填写下方代理</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="mdui-col-sm-12 mdui-col-md-12">
-                                    <div class="mdui-switch mdui-m-t-2">
-                                        <label>
-                                            创建时使用以下代理&nbsp;&nbsp;
-                                            <input type="checkbox" id="socks5_switch" />
-                                            <i class="mdui-switch-icon"></i>
-                                        </label>
-                                    </div>
-                                </div>
-                                <div class="mdui-col-sm-12 mdui-col-md-6">
-                                    <div class="mdui-m-t-2">
-                                        协议：
-                                        <select id="proxy_protocol" class="mdui-select" mdui-select>
-                                            <option value="socks5">SOCKS5</option>
-                                            <option value="http">HTTP</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="mdui-col-sm-12 mdui-col-md-6">
-                                    <div class="mdui-textfield">
-                                        <label class="mdui-textfield-label">地址</label>
-                                        <input class="mdui-textfield-input" type="text" id="socks5_address" required />
-                                    </div>
-                                </div>
-                                <div class="mdui-col-sm-12 mdui-col-md-6">
-                                    <div class="mdui-textfield">
-                                        <label class="mdui-textfield-label">端口</label>
-                                        <input class="mdui-textfield-input" type="number" id="socks5_port" min="1"
-                                            max="65535" step="1" required />
-                                    </div>
-                                </div>
-                                <div class="mdui-col-sm-12 mdui-col-md-6">
-                                    <div class="mdui-textfield">
-                                        <label class="mdui-textfield-label">用户（可省略）</label>
-                                        <input class="mdui-textfield-input" type="text" id="socks5_user" />
-                                    </div>
-                                </div>
-                                <div class="mdui-col-sm-12 mdui-col-md-6">
-                                    <div class="mdui-textfield">
-                                        <label class="mdui-textfield-label">密码（可省略）</label>
-                                        <input class="mdui-textfield-input" type="text" id="socks5_passwd" />
-                                    </div>
-                                </div>
-                                <button id="test_socks5"
-                                    class="mdui-btn mdui-btn-raised mdui-ripple mdui-color-indigo mdui-m-p-2">测试</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="mdui-card mdui-m-t-2">
-                <div class="mdui-card-actions">
-                    <div class="mdui-row-xs-1 mdui-row-sm-2 mdui-row-md-4">
-                        <div class="mdui-col">
-                            <button id="load_available_models"
-                                class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-btn-block mdui-color-indigo">
-                                加载可用型号
-                            </button>
-                        </div>
-                        <div class="mdui-col">
-                            <button id="check_malaysiawest"
-                                class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-btn-block mdui-color-indigo">
-                                检查 Malaysia West
-                            </button>
-                        </div>
-                        <div class="mdui-col">
-                            <button id="query_price"
-                                class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-btn-block mdui-color-indigo">
-                                查询价格
-                            </button>
-                        </div>
-                        <div class="mdui-col">
-                            <button id="create"
-                                class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-btn-block mdui-color-pink">
-                                创建虚拟机
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="mdui-container">
-                <div class="mdui-dialog" id="create-ipv6-confirm-dialog">
-                    <div class="mdui-dialog-title">创建确认</div>
-                    <div class="mdui-dialog-content mdui-typo">若创建 IPv6 地址，这些虚拟机将无法更换 IPv4 地址，请按需选择。分配的 IPv6
-                        地址可以在虚拟机详情查看，也可以使用
-                        IPv4 地址链接服务器后，执行 <code>curl ipv6.ip.sb</code> 获取</div>
-                    <div class="mdui-dialog-actions">
-                        <button class="mdui-btn mdui-ripple" mdui-dialog-confirm>确认</button>
-                    </div>
-                </div>
-            </div>
+    <dialog id="av-dialog" class="az-dialog">
+        <h2 id="av-title"></h2><p id="av-message"></p>
+        <progress max="100" hidden></progress>
+        <div class="actions"><button class="btnx" id="av-cancel">取消</button><button class="btnx primary" id="av-ok">确认</button></div>
+    </dialog>
 </main>
-</body>
-
-<script>
-    var $ = mdui.$;
-    var inst = new mdui.Select('#vm_size');
-
-    document.addEventListener('DOMContentLoaded', function () {
-        const fields = ['proxy_protocol', 'socks5_port', 'socks5_address', 'socks5_user', 'socks5_passwd'];
-
-        fields.forEach(function (field) {
-            const value = localStorage.getItem(field);
-            if (value !== null) {
-                document.getElementById(field).value = value;
-            }
-        });
-        applyProxyMode();
-    });
-
-    $('#proxy_mode').on('change', function () {
-        applyProxyMode();
-        scheduleAutoLoadAvailableModels();
-    });
-
-    $('#socks5_switch').on('change', function () {
-        if ($("#socks5_switch").prop("checked")) {
-            $('#proxy_mode').val('manual');
-        } else if ($('#proxy_mode').val() === 'manual') {
-            $('#proxy_mode').val('account');
-        }
-        applyProxyMode();
-        scheduleAutoLoadAvailableModels();
-    });
-
-    function getAccountBoundProxyId() {
-        var option = $('#vm_account option:selected');
-        if (option.length === 0) {
-            option = $('#vm_account option').first();
-        }
-        return parseInt(option.attr('data-proxy-id') || '0', 10) || 0;
-    }
-
-    // 把 account（跟随账号绑定）解析为实际代理来源：0=none，-1=default，正数=pool:ID
-    function resolveEffectiveProxyMode(mode) {
-        if (mode !== 'account') {
-            return mode;
-        }
-        var proxyId = getAccountBoundProxyId();
-        if (proxyId === -1) {
-            return 'default';
-        }
-        return proxyId > 0 ? 'pool:' + proxyId : 'none';
-    }
-
-    // keepRawMode=true 时保留 account 原值提交（创建接口由后端按账号绑定解析）
-    function proxyRequestData(extra, keepRawMode) {
-        var raw = $('#proxy_mode').val() || 'none';
-        var mode = resolveEffectiveProxyMode(raw);
-        var data = extra || {};
-        data.proxy_mode = keepRawMode ? raw : mode;
-        data.proxy_protocol = $('#proxy_protocol').val() || 'socks5';
-        data.proxy_id = mode.indexOf('pool:') === 0 ? mode.replace('pool:', '') : 0;
-        return data;
-    }
-
-    function getPoolOptionForMode(mode) {
-        mode = resolveEffectiveProxyMode(mode);
-        if (mode === 'default') {
-            var defaultOption = $('#proxy_mode option[data-default="1"]').first();
-            return defaultOption.length > 0 ? defaultOption : $('#proxy_mode option[value^="pool:"]').first();
-        }
-        if (mode.indexOf('pool:') === 0) {
-            return $('#proxy_mode option[value="' + mode + '"]').first();
-        }
-        return $();
-    }
-
-    function fillProxyFields(option) {
-        $('#proxy_protocol').val(option.attr('data-protocol') || 'socks5');
-        $('#socks5_address').val(option.attr('data-address') || '');
-        $('#socks5_port').val(option.attr('data-port') || '');
-        $('#socks5_user').val(option.attr('data-user') || '');
-        $('#socks5_passwd').val(option.attr('data-passwd') || '');
-    }
-
-    function optionDisplayText(option) {
-        if (!option || option.length === 0) {
-            return '';
-        }
-
-        var element = option[0];
-        if (element && typeof element.textContent === 'string') {
-            return element.textContent.replace(/\s+/g, ' ').trim();
-        }
-
-        if (typeof option.text === 'function') {
-            return String(option.text()).replace(/\s+/g, ' ').trim();
-        }
-
-        return '';
-    }
-
-    function applyProxyMode() {
-        var mode = resolveEffectiveProxyMode($('#proxy_mode').val() || 'none');
-        var manual = mode === 'manual';
-
-        $('#socks5_switch').prop('checked', manual);
-
-        if (mode === 'none') {
-            $('#proxy_protocol').val('socks5');
-            $('#socks5_address, #socks5_port, #socks5_user, #socks5_passwd').val('');
-        } else if (!manual) {
-            var option = getPoolOptionForMode(mode);
-            if (option.length > 0) {
-                fillProxyFields(option);
-            } else {
-                $('#socks5_address, #socks5_port, #socks5_user, #socks5_passwd').val('');
-            }
-        }
-
-        $('#socks5_address, #socks5_port, #socks5_user, #socks5_passwd').prop('readonly', !manual);
-        $('#proxy_protocol').prop('disabled', !manual);
-    }
-
-    function escapeHtml(text) {
-        return $('<div></div>').text(text || '').html();
-    }
-
-    function currentProxySummary() {
-        var raw = $('#proxy_mode').val() || 'none';
-        var mode = resolveEffectiveProxyMode(raw);
-        var prefix = raw === 'account' ? '跟随账号绑定 - ' : '';
-
-        if (mode === 'none') {
-            return prefix + 'No proxy';
-        }
-
-        if (mode === 'manual') {
-            var address = $('#socks5_address').val();
-            var port = $('#socks5_port').val();
-            var protocol = ($('#proxy_protocol').val() || 'socks5').toUpperCase();
-            return address && port ? 'Manual proxy [' + protocol + ']: ' + address + ':' + port : 'Manual proxy (missing address)';
-        }
-
-        var option = getPoolOptionForMode(mode);
-        if (option.length > 0) {
-            return prefix + (optionDisplayText(option) || 'Selected proxy pool');
-        }
-
-        if (mode.indexOf('pool:') === 0) {
-            return prefix + '绑定代理 #' + mode.replace('pool:', '') + ' 不可用（已禁用或删除）';
-        }
-
-        return mode === 'default' ? prefix + 'Default proxy pool (no available proxy)' : prefix + 'No proxy';
-    }
-
-    function safeProxySummary() {
-        try {
-            return currentProxySummary();
-        } catch (e) {
-            return 'Selected proxy';
-        }
-    }
-
-    function getProgress() {
-        $.ajax({
-            method: 'GET',
-            url: "/user/progress/" + uuid,
-            dataType: "json",
-            success: function (data) {
-                var width = data.schedule + '%';
-                $('.mdui-progress-determinate').css('width', width);
-                $('#hint').replaceWith("<p id=\"hint\">" + data.current + "</p>");
-            }
-        });
-    }
-
-    function guid() {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-            var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
-            return v.toString(16);
-        });
-    }
-
-    $('#test_socks5').on('click', function () {
-        mdui.snackbar({
-            message: '正在测试代理可用性中...',
-            position: 'top',
-            timeout: '500',
-        });
-
-        localStorage.setItem('proxy_protocol', $('#proxy_protocol').val());
-        localStorage.setItem('socks5_port', $('#socks5_port').val());
-        localStorage.setItem('socks5_address', $('#socks5_address').val());
-        localStorage.setItem('socks5_user', $('#socks5_user').val());
-        localStorage.setItem('socks5_passwd', $('#socks5_passwd').val());
-
-        $.ajax({
-            method: 'POST',
-            url: "/proxy/test",
-            data: proxyRequestData({
-                socks5_port: $('#socks5_port').val(),
-                socks5_address: $('#socks5_address').val(),
-                socks5_user: $('#socks5_user').val(),
-                socks5_passwd: $('#socks5_passwd').val(),
-
-            }),
-            dataType: "json",
-            success: function (data) {
-                mdui.snackbar({
-                    message: data.status ? data.msg : "代理不可用，请检查后重试：" + data.msg,
-                    position: 'top',
-                    timeout: data.status ? 1500 : 2500,
-                });
-            }
-        });
-    });
-
-    var availableLoadTimer = null;
-    var availableLoadSeq = 0;
-
-    function setCreateButtonBlocked(reason) {
-        var button = $('#create');
-        button.prop('disabled', false);
-        button.attr('data-blocked-reason', reason || '');
-
-        if (reason) {
-            button.removeClass('mdui-color-pink').addClass('mdui-color-grey');
-        } else {
-            button.removeClass('mdui-color-grey').addClass('mdui-color-pink');
-        }
-    }
-
-    function scheduleAutoLoadAvailableModels() {
-        clearTimeout(availableLoadTimer);
-        availableLoadTimer = setTimeout(function () {
-            loadAvailableModels(true);
-        }, 300);
-    }
-
-    function renderSizeOptions(data, preferredSize) {
-        $('#vm_size').empty();
-        if (!Array.isArray(data) || data.length === 0) {
-            $('#vm_size').append('<option value="">当前地区没有可用规格</option>');
-            setCreateButtonBlocked('当前地区没有可用规格，请更换地区、账户或点击“检查 Malaysia West”。');
-            inst.handleUpdate();
-            return 0;
-        }
-
-        for (var i = 0; i < data.length; i++) {
-            $('#vm_size').append('<option value="' + data[i].name + '">' + data[i].size_name + '</option>');
-        }
-
-        if (preferredSize && $('#vm_size option[value="' + preferredSize + '"]').length > 0) {
-            $('#vm_size').val(preferredSize);
-        }
-        setCreateButtonBlocked('');
-        inst.handleUpdate();
-        return data.length;
-    }
-
-    function loadAvailableModels(auto) {
-        var account = $('#vm_account').val();
-        var location = $('#vm_location').val();
-        var preferredSize = $('#vm_size').val() || '{$personalise.vm_size}';
-        var seq = ++availableLoadSeq;
-
-        if (!account || !location) {
-            return;
-        }
-
-        $('#load_available_models').prop('disabled', true);
-        setCreateButtonBlocked('正在加载当前地区可用规格，请稍后再创建。');
-        mdui.snackbar({
-            message: auto ? '正在根据地区加载可用规格...' : '加载中...',
-            position: 'top',
-            timeout: '500',
-        });
-
-        $.ajax({
-            method: 'POST',
-            url: "/user/server/azure/available",
-            data: proxyRequestData({
-                vm_account: $('#vm_account').val(),
-                location: $('#vm_location').val(),
-            }),
-            dataType: "json",
-            success: function (data) {
-                if (seq !== availableLoadSeq) {
-                    return;
-                }
-                if (data && data.status == '0') {
-                    setCreateButtonBlocked(data.content || '加载可用规格失败，请检查账号、代理或网络。');
-                    mdui.snackbar({
-                        message: data.content || '加载可用规格失败',
-                        position: 'top',
-                        timeout: '3000',
-                    });
-                    return;
-                }
-                var count = renderSizeOptions(data, preferredSize);
-                mdui.snackbar({
-                    message: count > 0 ? '已加载 ' + count + ' 个可用规格' : '当前地区没有可用规格，请换地区或账号',
-                    position: 'top',
-                });
-            },
-            error: function (xhr) {
-                if (seq !== availableLoadSeq) {
-                    return;
-                }
-                var message = '加载可用规格失败，请检查账号、代理或网络';
-                if (xhr.responseJSON && xhr.responseJSON.content) {
-                    message = xhr.responseJSON.content;
-                } else if (xhr.responseText) {
-                    message = $('<div>').text(xhr.responseText.substring(0, 600)).html();
-                }
-                mdui.snackbar({
-                    message: message,
-                    position: 'top',
-                    timeout: '5000',
-                });
-                setCreateButtonBlocked(message);
-            },
-            complete: function () {
-                if (seq === availableLoadSeq) {
-                    $('#load_available_models').prop('disabled', false);
-                }
-            },
-        });
-    }
-
-    $('#load_available_models').on('click', function () {
-        loadAvailableModels(false);
-    });
-
-    $('#check_malaysiawest').on('click', function () {
-        var account = $('#vm_account').val();
-        if (!account) {
-            mdui.alert('请先选择 Azure 账户', 'Malaysia West 检查失败');
-            return;
-        }
-
-        var proxySummary = safeProxySummary();
-        mdui.confirm('<div class="mdui-typo"><p>将使用当前选择的账户和代理检查/开启 Malaysia West。</p><p><strong>Proxy: </strong>' + escapeHtml(proxySummary) + '</p></div>', 'Malaysia West 检查',
-            function () {
-                var load = new mdui.alert('<div class=\"mdui-progress\"><div class=\"mdui-progress-indeterminate\"></div></div>', '进行中');
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/azure/malaysiawest/" + account,
-                    data: proxyRequestData({}),
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        mdui.alert(data.content, data.title);
-                        if ($('#vm_location').val() === 'malaysiawest') {
-                            loadAvailableModels(false);
-                        }
-                    },
-                    error: function (xhr) {
-                        load.close();
-                        var message = xhr.responseText ? $('<div>').text(xhr.responseText.substring(0, 1200)).html() : '请求失败';
-                        mdui.alert(message, 'Malaysia West 检查失败');
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消"
-            }
-        );
-    });
-
-    $('#vm_location, #vm_account').on('change', function () {
-        applyProxyMode();
-        scheduleAutoLoadAvailableModels();
-    });
-
-    $('#create_ipv6').on('change', function () {
-        var create_switch = $('#create_ipv6').val();
-        if (create_switch == '1') {
-            var ipv6_inst = new mdui.Dialog('#create-ipv6-confirm-dialog');
-            ipv6_inst.open();
-        }
-    });
-
-    // nyanpass 被控端可选项：记住地址/密钥，勾选时展开
-    (function () {
-        var savedUrl = localStorage.getItem('nyanpass_url') || '';
-        var savedToken = localStorage.getItem('nyanpass_token') || '';
-        if (savedUrl) { $('#nyanpass_url').val(savedUrl); }
-        if (savedToken) { $('#nyanpass_token').val(savedToken); }
-        $('#nyanpass_enable').on('change', function () {
-            $('#nyanpass_options').toggle(this.checked);
-        });
-    })();
-
-    $('#query_price').on('click', function () {
-        mdui.snackbar({
-            message: '查询价格中...',
-            position: 'top',
-            timeout: '500',
-        });
-
-        $.ajax({
-            method: 'POST',
-            url: "/user/server/azure/price",
-            data: proxyRequestData({
-                vm_size: $('#vm_size').val(),
-                location: $('#vm_location').val(),
-            }),
-            dataType: "json",
-            success: function (priceData) {
-                if (priceData === null) {
-                    mdui.snackbar({
-                        message: '查询不到价格：网络连接错误',
-                        position: 'top'
-                    });
-                } else {
-                    var prices = priceData.prices;
-                    if (prices.length === 0) {
-                        mdui.snackbar({
-                            message: '查询不到价格：该地域似乎无此型号',
-                            position: 'top'
-                        });
-                    } else {
-                        //Linux价格一般比Windows低
-                        var linuxPrice, windowsPrice;
-                        if (prices[0] < prices[1]) {
-                            linuxPrice = prices[0].toFixed(4);
-                            windowsPrice = prices[1].toFixed(4);
-                        } else {
-                            linuxPrice = prices[1].toFixed(4);
-                            windowsPrice = prices[0].toFixed(4);
-                        }
-
-                        mdui.snackbar({
-                            message: '查询到每小时价格: Linux: $' + linuxPrice + ', Windows: $' + windowsPrice,
-                            position: 'top',
-                            timeout: '3000'
-                        });
-                    }
-                }
-            },
-        });
-    });
-
-    $('#create').on('click', function () {
-        var blockedReason = $('#create').attr('data-blocked-reason') || '';
-        if (blockedReason) {
-            mdui.alert(blockedReason, '创建失败');
-            return;
-        }
-
-        if (!$('#vm_account').val()) {
-            mdui.alert('请先选择 Azure 账户', '创建失败');
-            return;
-        }
-
-        if (!$('#vm_location').val()) {
-            mdui.alert('请先选择地区', '创建失败');
-            return;
-        }
-
-        if (!$('#vm_size').val()) {
-            mdui.alert('请先加载并选择可用规格', '创建失败');
-            return;
-        }
-
-        if (!$('#vm_image').val()) {
-            mdui.alert('请先选择系统镜像', '创建失败');
-            return;
-        }
-
-        var nyanpassEnable = $('#nyanpass_enable').prop('checked');
-        var nyanpassUrl = $('#nyanpass_url').val().trim();
-        var nyanpassToken = $('#nyanpass_token').val().trim();
-        if (nyanpassEnable) {
-            if (!nyanpassUrl || !nyanpassToken) {
-                mdui.alert('已勾选安装 nyanpass，请填写面板地址和通信密钥', '创建失败');
-                return;
-            }
-            // 记住地址和密钥，下次免填
-            localStorage.setItem('nyanpass_url', nyanpassUrl);
-            localStorage.setItem('nyanpass_token', nyanpassToken);
-        }
-
-        var proxySummary = safeProxySummary();
-        var confirmContent = '<div class="mdui-typo"><p>创建过程中请不要离开本页面</p><p><strong>Create proxy: </strong>' + escapeHtml(proxySummary) + '</p></div>';
-        mdui.confirm(confirmContent, '创建确认',
-            function () {
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                var cycle = setInterval(getProgress, 500);
-                uuid = guid();
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/server/azure",
-                    data: proxyRequestData({
-                        vm_remark: $('#vm_remark').val(),
-                        vm_name: $('#vm_name').val(),
-                        vm_user: $('#vm_user').val(),
-                        vm_passwd: $('#vm_passwd').val(),
-                        vm_script: $('#vm_script').val(),
-                        vm_location: $('#vm_location').val(),
-                        vm_size: $('#vm_size').val(),
-                        vm_account: $('#vm_account').val(),
-                        vm_disk_size: $('#vm_disk_size').val(),
-                        vm_image: $('#vm_image').val(),
-                        vm_traffic_rule: $('#vm_traffic_rule').val(),
-                        vm_ssh_key: $('#vm_ssh_key').val(),
-                        create_check: $('#create_check').val(),
-                        create_ipv6: $('#create_ipv6').val(),
-                        socks5_port: $('#socks5_port').val(),
-                        socks5_user: $('#socks5_user').val(),
-                        socks5_passwd: $('#socks5_passwd').val(),
-                        socks5_address: $('#socks5_address').val(),
-                        socks5_switch: $("#socks5_switch").prop("checked"),
-                        nyanpass_enable: nyanpassEnable ? 1 : 0,
-                        nyanpass_url: nyanpassUrl,
-                        nyanpass_token: nyanpassToken,
-                        task_uuid: uuid,
-                    }, true),
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        clearInterval(cycle);
-                        var content = data.content || '后端没有返回具体错误内容，请查看任务进度或服务器运行日志。';
-                        if (data.status == '0') {
-                            mdui.alert(content, data.title || '创建失败');
-                        } else {
-                            mdui.alert(content, data.title || '创建结果');
-                            setTimeout("window.location = '/user/server/azure'", 1500);
-                        }
-                    },
-                    error: function (xhr) {
-                        load.close();
-                        clearInterval(cycle);
-                        var message = '请求失败，后端没有返回 JSON。';
-                        if (xhr.responseJSON && xhr.responseJSON.content) {
-                            message = xhr.responseJSON.content;
-                        } else if (xhr.responseText) {
-                            message = $('<div>').text(xhr.responseText.substring(0, 1200)).html();
-                        }
-                        mdui.alert('<div class="mdui-typo">' + message + '</div>', '创建失败');
-                    },
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消"
-            }
-        );
-    });
-
-    $("#vm_size").prop('value', '{$personalise.vm_size}');
-    inst.handleUpdate();
-    var personaliseImage = '{$personalise.vm_image}';
-    if (personaliseImage && $('#vm_image option[value="' + personaliseImage + '"]').length > 0) {
-        $("#vm_image").prop('value', personaliseImage);
-    }
-    $("#vm_location").prop('value', '{$personalise.vm_location}');
-    $("#vm_disk_size").prop('value', '{$personalise.vm_disk_size}');
-    $("#vm_default_identity").prop('value', '{$personalise.vm_default_identity}');
-    $("#vm_default_credentials").prop('value', '{$personalise.vm_default_credentials}');
-    setCreateButtonBlocked('正在加载当前地区可用规格，请稍后再创建。');
-    scheduleAutoLoadAvailableModels();
-</script>
+<script type="module" src="/static/js/azure-create.js?v=20261215-2"></script>
 {include file="../app/view/user/footer.html" /}
-
-</html>
+</body></html>

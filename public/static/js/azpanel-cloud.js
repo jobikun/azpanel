@@ -80,15 +80,6 @@
     }
 
     function boot() {
-        var currentPath = window.location.pathname.replace(/\/$/, '') || '/';
-        Array.prototype.forEach.call(document.querySelectorAll('.az-drawer a[href]'), function (link) {
-            var path = (link.getAttribute('href') || '').replace(/\/$/, '') || '/';
-            if (path === currentPath) {
-                link.classList.add('az-nav-active');
-                var parent = link.closest('.mdui-collapse-item');
-                if (parent) parent.classList.add('az-nav-parent-active');
-            }
-        });
         enhance(document);
         var observer = new MutationObserver(function (mutations) {
             mutations.forEach(function (mutation) {

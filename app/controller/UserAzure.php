@@ -10,6 +10,8 @@ use app\model\Azure;
 use app\model\AzureRecycle;
 use app\model\AzureServer;
 use app\model\Share;
+use app\service\CloudToken;
+use app\service\PublicEndpoint;
 use app\model\UserProxy;
 use GuzzleHttp\Client;
 use think\facade\Db;
@@ -56,75 +58,97 @@ class UserAzure extends UserBase
     public function shareAccount()
     {
         try {
-            $set = [];
-            $accounts = input('account_set/a');
-            foreach ($accounts as $account) {
-                // query
-                $details = Azure::where('user_id', session('user_id'))
-                    ->where('id', $account)
-                    ->find();
-                // check
-                if (!isset($details)) {
-                    throw new \Exception('此账户不存在或不属于你');
-                }
-                // encode
-                $az_api = json_decode($details->az_api, true);
-                $set[] = [
-                    'login_user' => $details->az_email,
-                    'login_passwd' => $details->az_passwd,
-                    'subscription_id' => $details->az_sub_id,
-                    'appId' => $az_api['appId'],
-                    'password' => $az_api['password'],
-                    'tenant' => $az_api['tenant'],
-                ];
-                // delete
-                AzureServer::where('account_id', $details->id)->delete();
-                $details->delete();
+            $ids = $this->request->put('account_set/a', []);
+            if (!$ids || count($ids) > 100) {
+                throw new \InvalidArgumentException('每次请选择 1 至 100 个账户');
             }
-
-            $task = new Share();
-            $token = substr(md5(Str::random($length = 32)), 8, 24);
-            $task->user_id = session('user_id');
-            $task->content = json_encode($set);
-            $task->created_at = time();
-            $task->count = count($set);
-            $task->token = $token;
-            $task->save();
-
-            $share_link = 'https://' . $_SERVER['HTTP_HOST'] . '/share?token=' . $token;
-            $share_text = '<div class="mdui-typo"><code>' . $share_link . '</code></div>';
+            foreach ($ids as $id) {
+                if (!is_scalar($id) || !ctype_digit((string) $id) || (int) $id < 1) {
+                    throw new \InvalidArgumentException('账户编号无效');
+                }
+            }
+            $owner = (int) session('user_id');
+            $token = bin2hex(random_bytes(32));
+            $share_link = PublicEndpoint::shareLink($token);
+            Db::transaction(static function () use ($owner, $ids, $token) {
+                $accounts = Azure::where('user_id', $owner)->whereIn('id', $ids)->lock(true)->select();
+                if (count($accounts) !== count($ids)) {
+                    throw new \InvalidArgumentException('账户无效或不属于当前用户');
+                }
+                $set = [];
+                foreach ($accounts as $details) {
+                    $api = json_decode($details->az_api, true, 16, JSON_THROW_ON_ERROR);
+                    $set[] = [
+                        'login_user' => $details->az_email, 'login_passwd' => $details->az_passwd,
+                        'subscription_id' => $details->az_sub_id, 'appId' => $api['appId'],
+                        'password' => $api['password'], 'tenant' => $api['tenant'],
+                    ];
+                }
+                self::validateShareAccounts($set);
+                $task = new Share();
+                $task->user_id = $owner;
+                $task->content = CloudToken::seal(json_encode($set, JSON_THROW_ON_ERROR), 'share:' . $token);
+                if (strlen($task->content) > 65535) {
+                    throw new \InvalidArgumentException('分享内容过大，请分批分享');
+                }
+                $task->created_at = time();
+                $task->count = count($set);
+                $task->token = $token;
+                if (!$task->save()) {
+                    throw new \RuntimeException('无法保存分享');
+                }
+                AzureServer::where('user_id', $owner)->whereIn('account_id', $ids)->delete();
+                if (Azure::where('user_id', $owner)->whereIn('id', $ids)->delete() !== count($set)) {
+                    throw new \RuntimeException('账户状态已变化');
+                }
+            });
             return json([
                 'status' => 1,
                 'title' => '分享成功',
-                'content' => $share_text,
+                'content' => '链接仅可领取一次，24 小时内有效。请直接导入，不要在浏览器中预览。',
                 'share_link' => $share_link,
-            ]);
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '分享失败', $e->getMessage()));
+            ])->header(['Cache-Control' => 'no-store']);
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '分享失败', $e instanceof \InvalidArgumentException
+                ? $e->getMessage() : '请检查账户数据、数据库和加密密钥配置'));
+        }
+    }
+
+    private static function validateShareAccounts(array $accounts): void
+    {
+        $guid = '/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD';
+        if (!$accounts || count($accounts) > 100) {
+            throw new \InvalidArgumentException('分享内容数量异常');
+        }
+        foreach ($accounts as $account) {
+            if (!is_array($account) || !is_string($account['login_user'] ?? null)
+                || !filter_var($account['login_user'], FILTER_VALIDATE_EMAIL)
+                || !is_string($account['login_passwd'] ?? '')
+                || !is_string($account['password'] ?? null) || $account['password'] === ''
+                || !is_string($account['appId'] ?? null) || !preg_match($guid, $account['appId'])
+                || !is_string($account['tenant'] ?? null) || !preg_match($guid, $account['tenant'])
+                || (!empty($account['subscription_id']) && (!is_string($account['subscription_id'])
+                    || !preg_match($guid, $account['subscription_id'])))) {
+                throw new \InvalidArgumentException('分享内容中存在无效的 Azure 账户或订阅标识');
+            }
         }
     }
 
     public function processShare()
     {
+        $added = 0;
         try {
-            $url = input('share_link/s');
-            $user_mark = input('user_mark/s');
-            $remark_filling = input('remark_filling/s');
+            // Fetch the share directly. A user-supplied proxy could resolve the host a second time.
+            $url = trim(input('post.share_link/s', ''));
+            $content = json_decode(PublicEndpoint::get($url, 'share'), true, 16, JSON_THROW_ON_ERROR);
+            if (($content['msg'] ?? '') !== 'ok' || !is_array($content['content'] ?? null)) {
+                throw new \InvalidArgumentException('无效的分享链接');
+            }
+            self::validateShareAccounts($content['content']);
+            $user_mark = input('user_mark/s', '');
+            $remark_filling = input('remark_filling/s', '');
             $proxy_url = ProxyController::getProxyUrlFromInputOrDefault();
             $client = ProxyController::createGuzzleClient($proxy_url, [], false);
-            // get & decode
-            $response = $client->get($url, [
-                'verify' => false,
-            ]);
-            $content = (string) $response->getBody();
-            if (Str::contains($content, 'thinkphp_show_page_trace')) {
-                throw new \Exception('共享方站点未关闭调试模式，因此不能正确解码数据');
-            }
-            $content = json_decode($content, true);
-            if ($content['msg'] !== 'ok') {
-                throw new \Exception('无效的分享链接');
-            }
-            // save
             foreach ($content['content'] as $api) {
                 $az_api = [
                     'appId' => $api['appId'],
@@ -135,22 +159,33 @@ class UserAzure extends UserBase
                 $account = new Azure();
                 $account->user_id = session('user_id');
                 $account->az_email = $api['login_user'];
-                $account->az_passwd = $api['login_passwd'];
+                $account->az_passwd = $api['login_passwd'] ?? '';
                 $account->user_mark = $remark_filling === 'input' ? $user_mark : $remark_filling;
                 $account->az_api = json_encode($az_api);
                 $account->proxy_id = self::resolveBoundProxyId();
                 $account->created_at = time();
                 $account->updated_at = time();
+                if (Azure::where('user_id', $account->user_id)->where('az_email', $account->az_email)->find()) {
+                    throw new \InvalidArgumentException('当前用户已添加该账户');
+                }
                 $account->save();
-
-                $sub_info = AzureApi::getAzureSubscription($account->id, $client); // array
-                if ($sub_info['count']['value'] !== '0') {
-                    $account->az_sub = json_encode($sub_info);
-                    $account->az_sub_id = $sub_info['value']['0']['subscriptionId'];
-                    $account->az_sub_status = $sub_info['value']['0']['state'];
-                    $account->az_sub_type = self::discern($sub_info['value']['0']['subscriptionPolicies']['quotaId']);
+                try {
+                    $sub_info = AzureApi::getAzureSubscription($account->id, $client);
+                    $requested = $api['subscription_id'] ?? null;
+                    $sub = self::findAzureSubscription($sub_info, $requested);
+                    if (empty($sub['subscriptionId']) || ($requested && $requested !== $sub['subscriptionId'])) {
+                        throw new \InvalidArgumentException('指定的订阅不可用');
+                    }
+                    $account->az_sub = json_encode($sub_info, JSON_THROW_ON_ERROR);
+                    $account->az_sub_id = $sub['subscriptionId'];
+                    $account->az_sub_status = $sub['state'];
+                    $account->az_sub_type = self::discern($sub['subscriptionPolicies']['quotaId'] ?? '');
                     $account->az_sub_updated_at = time();
                     $account->save();
+                    ++$added;
+                } catch (\Throwable $error) {
+                    $account->delete();
+                    throw $error;
                 }
 
                 $count = AzureApi::getAzureVirtualMachines($account->id, $client);
@@ -162,16 +197,17 @@ class UserAzure extends UserBase
                     AzureApi::registerMainAzureProviders($client, $account, 'Microsoft.Network');
                 }
 
-                if ($sub_info['value']['0']['state'] === 'Enabled') {
+                if ($sub['state'] === 'Enabled') {
                     AzureApi::registerMainAzureProviders($client, $account, 'Microsoft.Capacity');
                 }
             }
-            $ajax_content = '通过此链接添加了 ' . $content['count'] . ' 个账户';
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '添加失败', Tools::exceptionMessage($e)));
+        } catch (\Throwable $e) {
+            $reason = $e instanceof \InvalidArgumentException ? self::escapeHtml($e->getMessage())
+                : '请检查 HTTPS 分享地址、账户授权和网络';
+            return json(Tools::msg('0', '添加未完成', "已添加 {$added} 个账户，请先刷新核对。{$reason}"));
         }
 
-        return json(Tools::msg('1', '添加结果', $ajax_content));
+        return json(Tools::msg('1', '添加结果', "通过此链接添加了 {$added} 个账户"));
     }
 
     public function create()
@@ -191,40 +227,44 @@ class UserAzure extends UserBase
     public function read($id)
     {
         $account = Azure::where('user_id', session('user_id'))->find($id);
-        $az_sub = json_decode($account->az_sub, true);
-
         if ($account === null) {
             return View::fetch('../app/view/user/reject.html');
         }
 
+        $az_sub = json_decode((string) $account->az_sub, true);
         View::assign('az_sub', $az_sub);
         View::assign('account', $account);
         View::assign('locations', AzureList::locations());
         return View::fetch('../app/view/user/azure/read.html');
     }
 
+    public function copyCredentials($id)
+    {
+        if (!$this->request->isPost() || !$this->validCloudToken()) {
+            return json(Tools::msg('0', '复制失败', '请刷新后再试'), 403);
+        }
+        $account = Azure::where('user_id', session('user_id'))->find((int) $id);
+        $api = json_decode((string) ($account->az_api ?? ''), true);
+        if (!$account || empty($api['appId']) || empty($api['tenant']) || empty($api['password'])) {
+            return json(Tools::msg('0', '复制失败', '账户不存在或 API 信息不完整'));
+        }
+        return json(['status' => 1, 'data' => [
+            'login_user' => $account->az_email, 'login_passwd' => $account->az_passwd,
+            'subscription_id' => $account->az_sub_id, 'appId' => $api['appId'],
+            'password' => $api['password'], 'tenant' => $api['tenant'],
+        ]])->header(['Cache-Control' => 'no-store']);
+    }
+
     public function edit($id)
     {
         $account = Azure::where('user_id', session('user_id'))->find($id);
-        $az_api = json_decode($account->az_api, true);
-
-        if ($account === null) {
+        if (!$account) {
             return View::fetch('../app/view/user/reject.html');
         }
-
-        $share = [
-            'login_user' => $account->az_email,
-            'login_passwd' => $account->az_passwd,
-            'subscription_id' => $account->az_sub_id,
-            'appId' => $az_api['appId'],
-            'password' => $az_api['password'],
-            'tenant' => $az_api['tenant'],
-        ];
-
-        View::assign('az_api', $az_api);
-        View::assign('account', $account);
+        $api = json_decode((string) $account->az_api, true);
+        View::assign('az_api', ['appId' => $api['appId'] ?? '', 'tenant' => $api['tenant'] ?? '']);
+        View::assign('account', $account->hidden(['az_passwd', 'az_token', 'az_api'])->toArray());
         View::assign('proxies', $this->getProxies());
-        View::assign('share', json_encode($share, JSON_PRETTY_PRINT));
         return View::fetch('../app/view/user/azure/edit.html');
     }
 
@@ -465,8 +505,13 @@ class UserAzure extends UserBase
         }
 
         $account = Azure::where('user_id', session('user_id'))->find($id);
+        if (!$account || !$this->validCloudToken()) {
+            return json(Tools::msg('0', '修改失败', '账户不存在或页面已过期，请刷新后再试'));
+        }
         $account->az_email = $az_email;
-        $account->az_passwd = $az_passwd;
+        if (input('clear_password/d', 0) === 1 || $az_passwd !== '') {
+            $account->az_passwd = input('clear_password/d', 0) === 1 ? '' : $az_passwd;
+        }
         $account->user_mark = $user_mark;
         $account->proxy_id = self::resolveBoundProxyId();
         $account->save();
@@ -477,6 +522,9 @@ class UserAzure extends UserBase
     public function delete($id)
     {
         $account = Azure::where('user_id', session('user_id'))->find($id);
+        if (!$account) {
+            return json(Tools::msg('0', '删除失败', '账户不存在或不可用'), 404);
+        }
         $servers = AzureServer::where('user_id', session('user_id'))
             ->where('account_id', $id)
             ->select();
@@ -488,8 +536,8 @@ class UserAzure extends UserBase
                 $cycle->az_email = $account->az_email;
                 $cycle->az_sub_type = $account->az_sub_type;
                 $cycle->user_mark = $account->user_mark;
-                $cycle->bill_charges = self::estimatedCost($id, true);
-                $cycle->life_cycle = self::getEarliestTime($id);
+                $cycle->bill_charges = self::accountCost($account)['total'];
+                $cycle->life_cycle = self::getEarliestTime($account);
                 $cycle->created_at = time();
                 $cycle->save();
             } catch (\Exception $e) {
@@ -502,12 +550,11 @@ class UserAzure extends UserBase
         return json(Tools::msg('1', '删除成功', '将返回账户列表'));
     }
 
-    public static function getEarliestTime($id)
+    private static function getEarliestTime(Azure $account)
     {
         $time_set = [];
-        $account = Azure::find($id);
         $client = self::clientForAccount($account);
-        $servers = AzureServer::where('account_id', $id)->select();
+        $servers = AzureServer::where('user_id', $account->user_id)->where('account_id', $account->id)->select();
 
         foreach ($servers as $server) {
             if (!isset($server->disk_details)) {
@@ -519,11 +566,10 @@ class UserAzure extends UserBase
                 }
             }
             $disk_details = json_decode($server->disk_details, true);
-            if ($disk_details === null) {
-                continue;
+            $created = strtotime($disk_details['properties']['timeCreated'] ?? '');
+            if ($created !== false) {
+                $time_set[] = $created;
             }
-            $vm_disk_created = strtotime($disk_details['properties']['timeCreated']);
-            $time_set[] = $vm_disk_created;
         }
 
         if (empty($time_set)) {
@@ -533,105 +579,133 @@ class UserAzure extends UserBase
         return round((time() - $min_value) / 86400, 2);
     }
 
-    public static function estimatedCost($id, $api = false)
+    public function estimatedCost($id)
     {
+        $account = Azure::where('user_id', session('user_id'))->find($id);
+        if (!$account) {
+            return json(Tools::msg('0', '统计失败', '账户不存在或不可用'), 404);
+        }
+
         try {
-            $vm_charges = 0;
-            $traffic_charges = 0;
-            $cumulative_traffic_usage = 0;
-            $cumulative_startup_time = 0;
-            $sizes = AzureList::sizes();
-            $client = self::clientForAccount(Azure::find($id));
-            $servers = AzureServer::where('user_id', session('user_id'))
-                ->where('account_id', $id)
-                ->select();
-            foreach ($servers as $server) {
-                if (!isset($server->disk_details)) {
-                    try {
-                        $server->disk_details = json_encode(AzureApi::getDisks($server, $client));
-                        $server->save();
-                    } catch (\Exception $e) {
-                        $server->disk_details = null;
-                        continue;
-                    }
+            $cost = self::accountCost($account);
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '统计失败', '无法读取费用数据，请检查订阅、代理及权限'));
+        }
+
+        if (!$cost['count']) {
+            return json(Tools::msg('1', '统计结果', '当前账户暂无已同步的虚拟机，无法估算费用。'));
+        }
+        $text = '总虚拟机数：' . $cost['count'] . '<br/>'
+            . '累计出向流量：' . $cost['traffic'] . ' GB<br/>'
+            . '累计系统盘存续时间：' . $cost['days'] . ' 天<br/>'
+            . '预估虚拟机费用：' . $cost['compute'] . ' USD<br/>'
+            . '预估流量费用：' . $cost['bandwidth'] . ' USD<br/>'
+            . '估算小计：' . $cost['total'] . ' USD<br/>'
+            . '按已知规格和系统盘存续时间估算，未扣除停机时长，未含磁盘和公网 IP 等费用。请以 Azure 账单为准。';
+        if ($cost['partial']) {
+            $text .= '<br/>部分规格、系统盘或流量数据缺失，以上小计仅包含可用数据。';
+        }
+        return json(Tools::msg('1', '统计结果', $text));
+    }
+
+    // The caller has already checked ownership. No request parameter switches this into an internal mode.
+    private static function accountCost(Azure $account): array
+    {
+        $servers = AzureServer::where('user_id', $account->user_id)->where('account_id', $account->id)->select();
+        $compute = $days = $traffic = 0;
+        $partial = false;
+        $sizes = AzureList::sizes();
+        $client = $servers->count() ? self::clientForAccount($account) : null;
+        $now = time();
+        foreach ($servers as $server) {
+            try {
+                $disk = json_decode((string) $server->disk_details, true);
+                if (empty($disk['properties']['timeCreated'])) {
+                    $disk = AzureApi::getDisks($server, $client);
+                    $server->disk_details = json_encode($disk);
+                    $server->save();
                 }
-                $disk_details = json_decode($server->disk_details, true);
-                $vm_disk_created = strtotime($disk_details['properties']['timeCreated']);
-                $start_time = date('Y-m-d\T H:i:00\Z', $vm_disk_created - 28800);
-                $stop_time = date('Y-m-d\T H:i:00\Z', time() - 28800);
-                $cumulative_running_time = (time() - $vm_disk_created) / 2592000;
-                $statistics = AzureApi::getVirtualMachineStatistics($server, $start_time, $stop_time, $client);
-                foreach ($statistics['value'] as $key => $value) {
-                    if ($value['name']['value'] === 'Network In Total') {
-                        $network_in_total = $statistics['value'][$key]['timeseries']['0']['data'];
+                $created = strtotime($disk['properties']['timeCreated'] ?? '');
+                if ($created === false || $created > $now) {
+                    $partial = true;
+                    continue;
+                }
+                $age = ($now - $created) / 86400;
+                $days += $age;
+                if (isset($sizes[$server->vm_size]['cost'])) {
+                    $compute += $sizes[$server->vm_size]['cost'] * $age / 30;
+                } else {
+                    $partial = true;
+                }
+                $statistics = AzureApi::getVirtualMachineStatistics(
+                    $server, gmdate('Y-m-d\TH:i:s\Z', $created), gmdate('Y-m-d\TH:i:s\Z', $now), $client, 'outbound'
+                );
+                $out = [];
+                foreach ($statistics['value'] ?? [] as $metric) {
+                    if (($metric['name']['value'] ?? '') === 'Network Out Total') {
+                        $out = array_column($metric['timeseries'][0]['data'] ?? [], 'total');
                         break;
                     }
                 }
-                $network_in_traffic = UserAzureServer::processNetworkData($network_in_total, true);
-                $traffic_charges += 0.08 * $network_in_traffic;
-                $cumulative_traffic_usage += $network_in_traffic;
-                $cumulative_startup_time += $cumulative_running_time;
-                if (isset($sizes[$server->vm_size])) {
-                    $vm_charges += $sizes[$server->vm_size]['cost'] * $cumulative_running_time;
+                if (!$out) {
+                    $partial = true;
                 }
+                $traffic += array_sum($out) / 1e9;
+            } catch (\Exception $e) {
+                $partial = true;
             }
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '统计失败', $e->getMessage()));
         }
-
-        $text = '总虚拟机数：<span style="float: right">' . $servers->count() . '</span>' . '<br/>'
-        . '累计出向流量：<span style="float: right">' . round($cumulative_traffic_usage, 2) . ' GB</span>' . '<br/>'
-        . '累计开机时长：<span style="float: right">' . round($cumulative_startup_time * 30) . ' Day</span>' . '<br/>'
-        . '平均开机时长：<span style="float: right">' . round($cumulative_startup_time * 30 / $servers->count()) . ' Day</span>' . '<br/>'
-        . '<div class="mdui-typo"><hr/></div>' . '<br/>'
-        . '预估虚拟机费用：<span style="float: right">' . round($vm_charges, 2) . ' USD</span>' . '<br/>'
-        . '预估流量费用：<span style="float: right">' . round($traffic_charges, 2) . ' USD</span>' . '<br/>'
-        . '累计费用：<span style="float: right">' . round($vm_charges + $traffic_charges, 2) . ' USD</span>';
-
-        if ($api) {
-            return round($vm_charges + $traffic_charges, 2);
-        }
-        return json(Tools::msg('0', '统计结果', $text));
+        $bandwidth = $traffic * 0.08;
+        return [
+            'count' => $servers->count(), 'partial' => $partial, 'days' => round($days, 2),
+            'traffic' => round($traffic, 2), 'bandwidth' => round($bandwidth, 2),
+            'compute' => round($compute, 2), 'total' => round($compute + $bandwidth, 2),
+        ];
     }
 
     public static function refreshTheResourceStatusUnderTheAccount($account, ?\GuzzleHttp\Client $client = null)
     {
         $client = $client ?? self::clientForAccount($account);
-        $servers = AzureServer::where('account_id', $account->id)->select();
+        $servers = AzureServer::where('user_id', $account->user_id)->where('account_id', $account->id)->select();
         foreach ($servers as $server) {
             $vm_status = AzureApi::getAzureVirtualMachineStatus($server->account_id, $server->request_url, $client);
-            $server->status = $vm_status['statuses']['1']['code'];
+            $server->status = AzureApi::powerState($vm_status);
             $server->save();
         }
+    }
+
+    public static function refreshSubscription(Azure $account, ?Client $client = null): void
+    {
+        $data = AzureApi::getAzureSubscription($account->id, $client);
+        $subscription = self::findAzureSubscription($data, $account->az_sub_id);
+        if (empty($subscription['state']) || empty($subscription['subscriptionId'])) {
+            throw new \RuntimeException('未读取到绑定订阅，保留原状态');
+        }
+        $account->az_sub = json_encode($data, JSON_THROW_ON_ERROR);
+        $account->az_sub_id = $subscription['subscriptionId'];
+        $account->az_sub_status = $subscription['state'];
+        $account->az_sub_type = self::discern($subscription['subscriptionPolicies']['quotaId'] ?? '');
+        $account->az_sub_updated_at = time();
+        $account->updated_at = time();
+        $account->save();
     }
 
     public function refreshAzureSubscriptionStatus($id)
     {
         $account = Azure::where('user_id', session('user_id'))->find($id);
-        $client = self::clientForAccount($account);
+        if (!$account) {
+            return json(Tools::msg('0', '刷新失败', '账户不存在或不可用'), 404);
+        }
 
         try {
-            $sub_info = AzureApi::getAzureSubscription($id, $client); // array
-        } catch (\Exception $e) {
-            if (Str::contains($e->getMessage(), '401 Unauthorized')) {
-                $account->az_sub_status = 'Invalid';
-                $account->save();
-                return json(Tools::msg('0', '刷新失败', $e->getMessage()));
+            $client = self::clientForAccount($account);
+            self::refreshSubscription($account, $client);
+            if ($account->az_sub_status !== 'Enabled') {
+                self::refreshTheResourceStatusUnderTheAccount($account, $client);
             }
-            return json(Tools::msg('0', '刷新失败', $e->getMessage()));
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '刷新失败', '请检查绑定订阅、应用授权、代理和网络。认证失败不会改变订阅状态。'));
         }
-
-        $account->az_sub = json_encode($sub_info);
-        $account->az_sub_status = $sub_info['value']['0']['state'];
-        $account->az_sub_type = self::discern($sub_info['value']['0']['subscriptionPolicies']['quotaId']);
-        $account->az_sub_updated_at = time();
-        $account->updated_at = time();
-        $account->save();
-
-        if ($sub_info['value']['0']['state'] !== 'Enabled') {
-            self::refreshTheResourceStatusUnderTheAccount($account, $client);
-        }
-
         return json(Tools::msg('1', '刷新结果', '刷新成功'));
     }
 
@@ -640,8 +714,8 @@ class UserAzure extends UserBase
         $count = 0;
         $user_id = session('user_id');
         $task_uuid = input('task_uuid/s');
-        $refresh_action = input('action/a');
-        $refresh_account_type = input('type/a');
+        $refresh_action = input('action/a', []);
+        $refresh_account_type = input('type/a', []);
 
         $query_set = [];
         $type_set = ['PayAsYouGo', 'FreeTrial', 'Students', 'Unknown'];
@@ -668,37 +742,27 @@ class UserAzure extends UserBase
 
         $task_id = UserTask::create(session('user_id'), '刷新账户订阅状态', $params, $task_uuid);
         $steps = $accounts->count() + 1;
+        $failed = 0;
 
         foreach ($accounts as $account) {
-            $count += 1;
-
             try {
-                UserTask::update($task_id, $count / $steps, '正在刷新 ' . $account->az_email);
+                UserTask::update($task_id, ++$count / $steps, '正在刷新 ' . $account->az_email);
                 $client = self::clientForAccount($account);
-                $sub_info = AzureApi::getAzureSubscription($account->id, $client); // array
-                if (in_array('resources', $refresh_action)) {
+                self::refreshSubscription($account, $client);
+                if (in_array('resources', $refresh_action, true)) {
                     AzureApi::getAzureVirtualMachines($account->id, $client);
                 }
-            } catch (\Exception $e) {
-                if (Str::contains($e->getMessage(), '401 Unauthorized')) {
-                    $account->az_sub_status = 'Invalid';
-                    $account->save();
-                    continue;
+                if ($account->az_sub_status !== 'Enabled') {
+                    self::refreshTheResourceStatusUnderTheAccount($account, $client);
                 }
-                UserTask::end($task_id, true);
-                return json(Tools::msg('0', '刷新失败', $e->getMessage()));
+            } catch (\Throwable $e) {
+                ++$failed;
             }
-
-            $account->az_sub = json_encode($sub_info);
-            $account->az_sub_status = $sub_info['value']['0']['state'];
-            $account->az_sub_type = self::discern($sub_info['value']['0']['subscriptionPolicies']['quotaId']);
-            $account->az_sub_updated_at = time();
-            $account->updated_at = time();
-            $account->save();
-
-            if ($sub_info['value']['0']['state'] !== 'Enabled') {
-                self::refreshTheResourceStatusUnderTheAccount($account, $client);
-            }
+        }
+        if ($failed) {
+            $message = "{$count} 个账户中有 {$failed} 个未完成刷新，请逐个核对授权、订阅和资源同步结果。";
+            UserTask::end($task_id, true, ['msg' => $message]);
+            return json(Tools::msg('0', '刷新未完成', $message));
         }
 
         UserTask::end($task_id, false);
@@ -709,10 +773,13 @@ class UserAzure extends UserBase
     {
         $account = Azure::where('user_id', session('user_id'))->find($id);
 
+        if (!$account) {
+            return json(Tools::msg('0', '更新失败', '账户不存在'));
+        }
         try {
             $count = AzureApi::getAzureVirtualMachines($account->id, self::clientForAccount($account));
         } catch (\Exception $e) {
-            return json(Tools::msg('0', '更新失败', $e->getMessage()));
+            return json(Tools::msg('0', '更新失败', '请核对订阅、应用授权及代理配置'));
         }
 
         $content = $count !== 0 ? '加载了 ' . $count . ' 个新资源' : '没有新的资源需要加载';
@@ -734,7 +801,7 @@ class UserAzure extends UserBase
             $proxy_label = ProxyController::getProxyLabelForAccount($account);
             $client = ProxyController::createGuzzleClient($proxy_url, [], false);
         } catch (\Exception $e) {
-            return json(Tools::msg('0', 'Malaysia West 检查失败', Tools::exceptionMessage($e)));
+            return json(Tools::msg('0', 'Malaysia West 检查失败', '请核对授权和代理配置'));
         }
 
         $providers = ['Microsoft.Compute', 'Microsoft.Network', 'Microsoft.Capacity'];
@@ -748,7 +815,7 @@ class UserAzure extends UserBase
                 AzureApi::registerMainAzureProviders($client, $account, $provider);
                 $registered = true;
             } catch (\Exception $e) {
-                $state = 'Register failed: ' . Tools::exceptionMessage($e);
+                $state = '注册失败，请核对授权和代理配置';
             }
 
             try {
@@ -759,12 +826,12 @@ class UserAzure extends UserBase
                 if ($registered) {
                     $state = 'Registering';
                 } else {
-                    $state = 'Read failed: ' . Tools::exceptionMessage($e);
+                    $state = '读取失败，请核对授权和代理配置';
                 }
             }
 
             $provider_status[$provider] = $registered;
-            $provider_lines[] = self::escapeHtml($provider . ': ' . $state);
+            $provider_lines[] = $provider . ': ' . $state;
         }
 
         if (!empty($provider_status['Microsoft.Compute']) && !empty($provider_status['Microsoft.Network'])) {
@@ -790,7 +857,7 @@ class UserAzure extends UserBase
                 $account->az_sub_updated_at = time();
             }
         } catch (\Exception $e) {
-            $subscription_state = 'Read failed: ' . Tools::exceptionMessage($e);
+            $subscription_state = '读取失败，请核对授权和代理配置';
         }
 
         $account->updated_at = time();
@@ -807,7 +874,7 @@ class UserAzure extends UserBase
                 }
             }
         } catch (\Exception $e) {
-            $location_status = 'Read failed: ' . Tools::exceptionMessage($e);
+            $location_status = '读取失败，请核对授权和代理配置';
         }
 
         $sku_total = 0;
@@ -828,7 +895,7 @@ class UserAzure extends UserBase
             sort($available_skus);
             $sku_status = count($available_skus) . ' available / ' . $sku_total . ' total';
         } catch (\Exception $e) {
-            $sku_status = 'Read failed: ' . Tools::exceptionMessage($e);
+            $sku_status = '读取失败，请核对授权和代理配置';
         }
 
         $core_quota = 'Unknown';
@@ -845,46 +912,44 @@ class UserAzure extends UserBase
                     $core_quota = $usage . ' / ' . $limit;
                 }
                 if ((int) $limit > 0 && $name !== 'cores') {
-                    $family_quotas[] = self::escapeHtml($note . ': ' . $usage . ' / ' . $limit);
+                    $family_quotas[] = $note . ': ' . $usage . ' / ' . $limit;
                 }
             }
         } catch (\Exception $e) {
-            $core_quota = 'Read failed: ' . Tools::exceptionMessage($e);
+            $core_quota = '读取失败，请核对授权和代理配置';
         }
 
         $preview_skus = array_slice($available_skus, 0, 20);
-        $content = '<div class="mdui-typo">'
-            . '<p><strong>Malaysia West (malaysiawest)</strong></p>'
-            . '<p>Proxy: ' . self::escapeHtml($proxy_label) . '</p>'
-            . '<p>Subscription: ' . self::escapeHtml(trim($subscription_name . ' ' . $subscription_state)) . '</p>'
-            . '<p>Provider: ' . implode('<br>', $provider_lines) . '</p>'
-            . '<p>Location: ' . self::escapeHtml($location_status) . '</p>'
-            . '<p>VM SKUs: ' . self::escapeHtml($sku_status) . '</p>';
-
-        if (!empty($preview_skus)) {
-            $content .= '<p>First available SKUs: <code>' . self::escapeHtml(implode(', ', $preview_skus)) . '</code></p>';
+        $lines = [
+            '代理　' . $proxy_label,
+            '订阅　' . trim($subscription_name . ' ' . $subscription_state),
+            ...$provider_lines,
+            '地区　' . $location_status,
+            '规格　' . $sku_status,
+            '核心配额　' . $core_quota,
+        ];
+        if ($preview_skus) {
+            $lines[] = '可用规格示例　' . implode(', ', $preview_skus);
         }
-
-        $content .= '<p>Core quota: ' . self::escapeHtml($core_quota) . '</p>';
-        if (!empty($family_quotas)) {
-            $content .= '<p>Family quotas:<br>' . implode('<br>', array_slice($family_quotas, 0, 12)) . '</p>';
+        if ($family_quotas) {
+            $lines[] = '系列配额';
+            array_push($lines, ...array_slice($family_quotas, 0, 12));
         }
-        $content .= '<p>如果 Provider 刚刚从未注册变为 Registering，请等待 1-5 分钟后重新检查或创建。</p>'
-            . '<p>这个检查只能确认订阅、地区、规格和配额的当前状态；最终是否能创建仍以 Azure ARM 返回结果为准。</p>'
-            . '</div>';
-
-        return json(Tools::msg('1', 'Malaysia West 检查结果', $content));
+        $lines[] = '注册中时请等待 1 至 5 分钟后重新检查。可用容量以 Azure 实际部署结果为准。';
+        $text = implode("\n", $lines);
+        // The account list uses an HTML dialog. The create screen uses a text node.
+        return json(Tools::msg('1', 'Malaysia West 检查结果', nl2br(self::escapeHtml($text))) + ['text' => $text]);
     }
 
-    private static function findAzureSubscription(array $sub_info, ?string $subscription_id): array
+    public static function findAzureSubscription(array $sub_info, ?string $subscription_id): array
     {
         foreach ($sub_info['value'] ?? [] as $subscription) {
-            if (($subscription['subscriptionId'] ?? '') === $subscription_id) {
+            if ($subscription_id && strcasecmp($subscription['subscriptionId'] ?? '', $subscription_id) === 0) {
                 return $subscription;
             }
         }
 
-        return $sub_info['value']['0'] ?? [];
+        return $subscription_id ? [] : ($sub_info['value']['0'] ?? []);
     }
 
     private static function escapeHtml($value): string
@@ -906,7 +971,7 @@ class UserAzure extends UserBase
         }
 
         foreach ($accounts as $account) {
-            $servers = AzureServer::where('account_id', $account->id)->select();
+            $servers = AzureServer::where('user_id', $account->user_id)->where('account_id', $account->id)->select();
             if ($servers->count() > 0) {
                 try {
                     $cycle = new AzureRecycle();
@@ -914,8 +979,8 @@ class UserAzure extends UserBase
                     $cycle->az_email = $account->az_email;
                     $cycle->az_sub_type = $account->az_sub_type;
                     $cycle->user_mark = $account->user_mark;
-                    $cycle->bill_charges = self::estimatedCost($account->id, true);
-                    $cycle->life_cycle = self::getEarliestTime($account->id);
+                    $cycle->bill_charges = self::accountCost($account)['total'];
+                    $cycle->life_cycle = self::getEarliestTime($account);
                     $cycle->created_at = time();
                     $cycle->save();
                 } catch (\Exception $e) {
@@ -930,31 +995,45 @@ class UserAzure extends UserBase
         return json(Tools::msg('1', '删除结果', $content));
     }
 
+    private static function validGroupName(string $name): bool
+    {
+        return preg_match('/^[\p{L}\p{Nd}._()-]{1,90}$/uD', $name) === 1 && !str_ends_with($name, '.');
+    }
+
+    private static function validAzureUuid(string $value): bool
+    {
+        return preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD', $value) === 1;
+    }
+
     public function deleteResourceGroup()
     {
-        $url = input('url/s');
-
-        try {
-            AzureApi::deleteAzureResourcesGroupByUrl($url);
-        } catch (\Exception $e) {
-            return json(Tools::msg('0', '删除失败', $e->getMessage()));
+        if (!$this->request->isDelete() || !$this->validCloudToken()) {
+            return json(Tools::msg('0', '删除失败', '请刷新页面后再操作'), 403);
         }
-
-        $resource_group = explode('/', $url);
-        $subscriptions = $resource_group['2'];
-        $resource_group = end($resource_group);
-
-        AzureServer::where('at_subscription_id', $subscriptions)
-            ->where('resource_group', $resource_group)
-            ->delete();
-
-        return json(Tools::msg('1', '删除结果', '删除所有资源需要 3~5 分钟完成'));
+        $path = input('url/s', '');
+        if (!preg_match('~^/subscriptions/([a-f0-9-]+)/resourcegroups/([^/]+)$~iD', $path, $parts)
+            || !self::validAzureUuid($parts[1]) || !self::validGroupName($parts[2])
+            || $parts[2] !== input('confirm/s', '')) {
+            return json(Tools::msg('0', '删除失败', '请核对资源组名称'));
+        }
+        $account = Azure::where('user_id', session('user_id'))->where('az_sub_id', $parts[1])->find(input('account_id/d', 0));
+        if (!$account) {
+            return json(Tools::msg('0', '删除失败', '未找到关联账户'));
+        }
+        try {
+            AzureApi::deleteAzureResourcesGroup($account->id, $account->az_sub_id, $parts[2], self::clientForAccount($account));
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '删除失败', '请检查订阅、资源锁和操作权限'));
+        }
+        AzureServer::where('user_id', session('user_id'))->where('account_id', $account->id)
+            ->where('resource_group', $parts[2])->update(['status' => 'PowerState/deleting']);
+        return json(Tools::msg('1', '已提交资源组删除请求', '请稍后重新同步云端资源以核对删除结果'));
     }
 
     public function readResourceGroupsList($id)
     {
-        $account = Azure::find($id);
-        if ($account === null || $account->user_id !== (int) session('user_id')) {
+        $account = Azure::where('user_id', session('user_id'))->find($id);
+        if ($account === null) {
             return View::fetch('../app/view/user/reject.html');
         }
 
@@ -965,15 +1044,15 @@ class UserAzure extends UserBase
         $resources = ['value' => []];
         $virtual_machines = [];
 
-        if (trim((string) $account->az_sub_id) === '') {
-            $error = '此账户还没有订阅 ID（az_sub_id 为空），请先到账户列表刷新订阅状态后再查看资源组。';
+        if (!self::validAzureUuid((string) $account->az_sub_id)) {
+            $error = '请先到账户列表刷新订阅状态，确认订阅 ID 有效后再查看资源组。';
         } else {
             try {
                 $client = self::clientForAccount($account);
                 $resources = AzureApi::getAzureResourceGroupsList($id, $account->az_sub_id, $client);
                 $virtual_machines = AzureApi::readAzureVirtualMachinesList($id, $account->az_sub_id, $client);
             } catch (\Throwable $e) {
-                $error = '加载资源组失败：' . $e->getMessage();
+                $error = '无法加载资源组，请检查订阅、网络和访问权限。';
                 $resources = ['value' => []];
                 $virtual_machines = [];
             }
@@ -992,7 +1071,12 @@ class UserAzure extends UserBase
         View::assign('resources', $resources);
 
         foreach ($virtual_machines as $index => $vm) {
-            $vm_id = $vm['properties']['vmId'];
+            $vm_id = (string) ($vm['properties']['vmId'] ?? '');
+            if (!self::validAzureUuid($vm_id)) {
+                unset($virtual_machines[$index]);
+                continue;
+            }
+            $virtual_machines[$index]['panel_group'] = explode('/', (string) ($vm['id'] ?? ''))[4] ?? '—';
             if (!isset($server_id_set[$vm_id])) {
                 try {
                     $details = explode('/', $vm['properties']['networkProfile']['networkInterfaces']['0']['id']);
@@ -1013,6 +1097,7 @@ class UserAzure extends UserBase
         View::assign('ip_set', $ip_set);
         View::assign('server_id_set', $server_id_set);
         View::assign('error', $error);
+        View::assign('account_id', (int) $account->id);
         View::assign('bound_proxy_id', (int) ($account->proxy_id ?? 0));
         View::assign('proxies', $this->getProxies());
         return View::fetch('../app/view/user/azure/resources.html');
@@ -1062,12 +1147,23 @@ class UserAzure extends UserBase
 
     public function readResourceGroup($id, $name)
     {
-        $account = Azure::find($id);
-        if ($account === null || $account->user_id !== (int) session('user_id')) {
+        $account = Azure::where('user_id', session('user_id'))->find($id);
+        if ($account === null) {
             return View::fetch('../app/view/user/reject.html');
         }
 
-        $groups = AzureApi::getAzureResourceGroup($account, $name, self::clientForAccount($account));
+        $name = rawurldecode($name);
+        if (!self::validGroupName($name) || !self::validAzureUuid((string) $account->az_sub_id)) {
+            return response('资源组名称或订阅 ID 无效', 422);
+        }
+        try {
+            $groups = AzureApi::getAzureResourceGroup($account, $name, self::clientForAccount($account));
+            if (!is_array($groups['value'] ?? null)) {
+                throw new \UnexpectedValueException();
+            }
+        } catch (\Throwable $e) {
+            return response('无法读取资源组，请核对资源组名称、订阅和权限', 502);
+        }
 
         View::assign('groups', $groups);
         return View::fetch('../app/view/user/azure/groups.html');
@@ -1075,27 +1171,37 @@ class UserAzure extends UserBase
 
     public function queryAccountQuota($id)
     {
-        $account = Azure::find($id);
-        $location = input('location');
-        $client = self::clientForAccount($account);
+        $account = Azure::where('user_id', session('user_id'))->find($id);
+        if (!$account) {
+            return json(Tools::msg('0', '查询失败', '账户不存在或不可用'), 404);
+        }
+        $location = input('post.location');
+        if (!AzureApi::validQuotaTarget($account, $location)) {
+            return json(Tools::msg('0', '查询失败', '请选择有效地区并确认订阅 ID 已同步'), 422);
+        }
 
-        if ($account->reg_capacity === 0) {
-            AzureApi::registerMainAzureProviders($client, $account, 'Microsoft.Capacity');
-            $account->reg_capacity = 1;
-            $account->save();
+        try {
+            $client = self::clientForAccount($account);
+            if ((int) $account->reg_capacity === 0) {
+                AzureApi::registerMainAzureProviders($client, $account, 'Microsoft.Capacity');
+                $account->reg_capacity = 1;
+                $account->save();
+            }
+            $result = AzureApi::getQuota($account, $location, $client);
+        } catch (\Throwable $e) {
+            return json(Tools::msg('0', '查询失败', '无法读取配额，请检查订阅和权限，首次注册可能需要等待几分钟'), 502);
         }
 
         $data = [];
-        $array = [];
-        $result = AzureApi::getQuota($account, $location, $client);
         foreach ($result['value'] as $item) {
-            $array['note'] = $item['properties']['name']['localizedValue'];
-            $array['name'] = $item['properties']['name']['value'];
-            $array['usage'] = $item['properties']['currentValue'];
-            $array['limit'] = $item['properties']['limit'];
-            array_push($data, $array);
+            $quota = $item['properties'] ?? [];
+            $data[] = [
+                'note' => $quota['name']['localizedValue'] ?? '',
+                'name' => $quota['name']['value'] ?? '',
+                'usage' => $quota['currentValue'] ?? '—',
+                'limit' => $quota['limit'] ?? '—',
+            ];
         }
-
         array_multisort(array_column($data, 'limit'), SORT_DESC, $data);
         return json(['result' => $data]);
     }

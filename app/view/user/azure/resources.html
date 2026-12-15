@@ -33,7 +33,7 @@
                         {foreach $resources['value'] as $resource}
                         <tr>
                             <td>
-                                <a href="/user/azure/resources/{:input('id')}/{$resource.name}"
+                                <a href="/user/azure/resources/{$account_id}/{$resource.name|rawurlencode}/items"
                                     class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-ripple mdui-color-blue-grey">浏览组</a>
                                 <a onclick="destroy(this)" data-url="{$resource.id}"
                                     class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-ripple mdui-color-pink-400">删除组</a>
@@ -50,11 +50,11 @@
             <p style="color: #3F51B5; font-size: 18px">虚拟机列表</p>
 
             <div class="mdui-m-t-2">
-                代理来源：<select id="proxy_mode" data-current="{$bound_proxy_id}" style="height:36px;min-width:320px;border:0;border-bottom:1px solid rgba(0,0,0,.42);background:transparent;outline:none">
+                代理来源：<select id="proxy_mode" data-current="{$bound_proxy_id}" style="height:36px;width:min(100%,320px);border:0;border-bottom:1px solid rgba(0,0,0,.42);background:transparent;outline:none">
                     <option value="none">不使用代理</option>
                     <option value="default">使用默认代理池</option>
                     {volist name="proxies" id="proxy"}
-                    <option value="pool:{$proxy.id}">{$proxy.name} - [{:strtoupper($proxy.protocol)}{if $proxy.source_type == 'api'} API{/if}] {if $proxy.source_type == 'api'}API{else /}{$proxy.address}:{$proxy.port}{/if}{if $proxy.is_default == 1}（默认）{/if}</option>
+                    <option value="pool:{$proxy.id}">{$proxy.name} - [{$proxy.protocol|strtoupper}{if $proxy.source_type == 'api'} API{/if}] {if $proxy.source_type == 'api'}API{else /}{$proxy.address}:{$proxy.port}{/if}{if $proxy.is_default == 1}（默认）{/if}</option>
                     {/volist}
                 </select>
             </div>
@@ -101,17 +101,17 @@
                                 </ul>
                                 {else}
                                 <button class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-ripple mdui-color-blue-grey"
-                                    onclick="updateAccount(this)" data-id="{:input('id')}">加载到列表</button>
+                                    onclick="updateAccount(this)" data-id="{$account_id}">加载到列表</button>
                                 {/if}
                             </td>
                             <td>{++$count}</td>
                             <td>{$virtual_machine['name']}</td>
                             <td>{$virtual_machine['location']}</td>
                             <td>{$virtual_machine.panel_ip_address}</td>
-                            <td>{$virtual_machine['properties']['hardwareProfile']['vmSize']}</td>
-                            <td>{$virtual_machine['properties']['storageProfile']['imageReference']['offer']}</td>
-                            <td>{$virtual_machine['properties']['storageProfile']['imageReference']['sku']}</td>
-                            <td>{:explode('/', $virtual_machine['id'])['4']}</td>
+                            <td>{$virtual_machine['properties']['hardwareProfile']['vmSize'] ?? '—'}</td>
+                            <td>{$virtual_machine['properties']['storageProfile']['imageReference']['offer'] ?? '—'}</td>
+                            <td>{$virtual_machine['properties']['storageProfile']['imageReference']['sku'] ?? '—'}</td>
+                            <td>{$virtual_machine.panel_group}</td>
                             <td>{$virtual_machine['properties']['storageProfile']['osDisk']['diskSizeGB'] ?? 'null'}
                             </td>
                         </tr>
@@ -127,8 +127,8 @@
 </div>
 </body>
 
+<script src="/static/js/azure-task.js?v=20261215-2"></script>
 <script>
-    var uuid = '';
 
     // 回显账户绑定的代理（0=不使用代理，-1=跟随默认代理，正数=具体代理）
     (function () {
@@ -144,32 +144,15 @@
         el.value = mode;
     })();
 
-    function guid() {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-            var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
-            return v.toString(16);
-        });
+    function asText(value) {
+        const node = document.createElement('span');
+        node.textContent = String(value ?? '');
+        return node.innerHTML;
     }
 
-    function getProgress() {
-        $.ajax({
-            method: 'GET',
-            url: "/user/progress/" + uuid,
-            dataType: "json",
-            success: function (data) {
-                var width = data.schedule + '%';
-                $('.mdui-progress-determinate').css('width', width);
-                $('#hint').replaceWith("<p id=\"hint\">" + data.current + "</p>");
-            }
-        });
-    }
-
-    function proxyRequestData(extra) {
-        var mode = $('#proxy_mode').val() || 'none';
-        var data = extra || {};
-        data.proxy_mode = mode;
-        data.proxy_id = mode.indexOf('pool:') === 0 ? mode.replace('pool:', '') : 0;
-        return data;
+    function requestFailed(load) {
+        load.close();
+        mdui.alert('请求结果未确认，请刷新云端状态后再操作。');
     }
 
     function updateAccount(that) {
@@ -180,10 +163,12 @@
                 $.ajax({
                     method: 'POST',
                     url: "/user/azure/update/" + id,
+                    timeout: 360000,
+                    error: () => requestFailed(load),
                     dataType: "json",
                     success: function (data) {
                         load.close();
-                        mdui.alert(data.content, data.title);
+                        mdui.alert(asText(data.content), asText(data.title));
                         if (data.status == '1') {
                             setTimeout("window.location = window.location.pathname", 1500);
                         }
@@ -198,103 +183,33 @@
         );
     }
 
-    function changeIpv4(that) {
-        let id = $(that).data('id');
-        mdui.confirm('将创建新的公网 IPv4 并替换当前主 IPv4，旧公网 IPv4 会在解绑后删除。', '更换确认',
-            function () {
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                var cycle = setInterval(getProgress, 1000);
-                uuid = guid();
-
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/server/azure/change/" + id,
-                    data: proxyRequestData({
-                        task_uuid: uuid,
-                    }),
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        clearInterval(cycle);
-                        mdui.alert(data.content, data.title);
-                        if (data.status == '1') {
-                            setTimeout("window.location = window.location.pathname", 1500);
-                        }
-                    },
-                    error: function () {
-                        clearInterval(cycle);
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消",
-            }
-        );
-    }
-
-    function addIpv4(that) {
-        let id = $(that).data('id');
-        mdui.confirm('将为虚拟机增加一个额外的公网 IPv4 地址', '增加确认',
-            function () {
-                var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-                var cycle = setInterval(getProgress, 1000);
-                uuid = guid();
-
-                $.ajax({
-                    method: 'POST',
-                    url: "/user/server/azure/addipv4/" + id,
-                    data: proxyRequestData({
-                        task_uuid: uuid,
-                    }),
-                    dataType: "json",
-                    success: function (data) {
-                        load.close();
-                        clearInterval(cycle);
-                        mdui.alert(data.content, data.title);
-                        if (data.status == '1') {
-                            setTimeout("window.location = window.location.pathname", 1500);
-                        }
-                    },
-                    error: function () {
-                        clearInterval(cycle);
-                    }
-                });
-            },
-            function () { },
-            {
-                confirmText: "确定",
-                cancelText: "取消",
-            }
-        );
-    }
-
     function destroy(that) {
         let url = $(that).data('url');
-        mdui.prompt('输入 yes 删除此资源组中的所有资源', '删除确认',
+        const group = url.split('/').pop();
+        mdui.prompt('将删除组内所有资源。请输入完整资源组名称 ' + asText(group), '删除确认',
             function (value) {
-                if (value == 'yes') {
+                if (value === group) {
                     var load = new mdui.alert('<div class=\"mdui-progress\"><div class=\"mdui-progress-indeterminate\"></div></div>', '进行中');
                     $.ajax({
                         method: 'DELETE',
+                        headers: {'X-Cloud-Csrf': "{:session('cloud_csrf')}"},
                         url: "/user/azure/resources",
+                        timeout: 90000,
+                        error: () => requestFailed(load),
                         data: {
-                            url: url
+                            url: url, confirm: value, account_id: {$account_id}
                         },
                         dataType: "json",
                         success: function (data) {
                             load.close();
-                            if (data.status == '0') {
-                                mdui.alert(data.content, data.title);
-                            } else {
-                                mdui.alert(data.content, data.title);
+                            mdui.alert(asText(data.content), asText(data.title));
+                            if (data.status == '1') {
                                 setTimeout("window.location = window.location.pathname", 1500);
                             }
                         }
                     });
                 } else {
-                    mdui.alert('为避免误操作，请按提示在文本框中输入 yes', '删除失败');
+                    mdui.alert('输入的资源组名称不匹配，未执行删除', '删除失败');
                 }
             },
             function () { },

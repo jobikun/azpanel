@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace app\command;
 
-use app\controller\AzureApi;
 use app\controller\Notify;
 use app\controller\UserAzure;
 use app\model\AutoRefresh;
@@ -45,15 +44,8 @@ class autoRefreshAccount extends Command
 
                 foreach ($accounts as $account) {
                     try {
-                        $sub_info = AzureApi::getAzureSubscription($account->id); // array
-                        $account->az_sub = json_encode($sub_info);
-                        $account->az_sub_status = $sub_info['value']['0']['state'];
-                        $account->az_sub_type = UserAzure::discern($sub_info['value']['0']['subscriptionPolicies']['quotaId']);
-                        $account->az_sub_updated_at = time();
-                        $account->updated_at = time();
-                        $account->save();
-
-                        if ($sub_info['value']['0']['state'] !== 'Enabled') {
+                        UserAzure::refreshSubscription($account);
+                        if ($account->az_sub_status !== 'Enabled') {
                             $count += 1;
                             $text .= PHP_EOL . $account->az_email . ' (' . $account->az_sub_type . ') ' . ' [' . $account->az_sub_status . ']';
                             $text .= PHP_EOL . '└';
@@ -68,7 +60,7 @@ class autoRefreshAccount extends Command
                             UserAzure::refreshTheResourceStatusUnderTheAccount($account);
                         }
                     } catch (\Exception $e) {
-                        Log::write($e->getMessage(), 'refresh_error');
+                        Log::write('Azure 账户 ' . $account->id . ' 刷新失败，请核对授权和网络', 'refresh_error');
                     }
                 }
 
@@ -78,7 +70,7 @@ class autoRefreshAccount extends Command
                         try {
                             Notify::telegram($user->notify_tgid, $text);
                         } catch (\Exception $e) {
-                            Log::write($e->getMessage(), 'push_error');
+                            Log::write('推送失败，请检查通知配置', 'push_error');
                         }
                     }
                 }

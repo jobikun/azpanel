@@ -6,3 +6,6 @@
 composer.lock
 .claude/settings.json
 .claude/settings.local.json
+
+/storage/cloud-token.key
+/storage/cloud-token.key.*

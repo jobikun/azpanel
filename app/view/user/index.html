@@ -1,32 +1,63 @@
-{include file="../app/view/user/header.html" title="用户中心" /}
-
-<main class="az-main">
-    <div class="az-page-head">
-        <div>
-            <h1 class="az-page-title">用户中心</h1>
-            <p class="az-page-subtitle">公告、账户和虚拟机管理入口。</p>
+{include file="../app/view/user/header.html" title="资源概览" /}
+<main class="az-main overview">
+    <div class="page-line">
+        <h1>资源概览</h1>
+        <div class="actions">
+            <button type="button" class="btnx" data-pick="account"><svg class="ico"><use href="/static/img/icons.svg#cloud"/></svg>添加账户</button>
+            <button type="button" class="btnx primary" data-pick="server"><svg class="ico"><use href="/static/img/icons.svg#plus"/></svg>创建实例</button>
         </div>
     </div>
-
-    <div class="mdui-row az-section">
-        {volist id="ann" name="anns"}
-        <div class="mdui-col-md-6 mdui-col-sm-12 mdui-m-t-2">
-            <div class="mdui-card">
-                <div class="mdui-card-content">
-                    <p class="mdui-float-right az-page-subtitle">#{$ann.id}</p>
-                    <h2 style="margin: 0; color: #0f172a; font-size: 20px">{$ann.title}</h2>
-                    <p class="az-page-subtitle">{:date('Y-m-d H:i:s', $ann.created_at)}</p>
-                    <div class="mdui-typo">
-                        <p>{$ann.content | raw}</p>
-                    </div>
+    <div class="dash-grid">
+        <section class="overview-hero">
+            <div class="hero-title"><svg class="ico"><use href="/static/img/icons.svg#cloud"/></svg>云账户总数</div>
+            <b>{:array_sum($counts)}</b>
+            <div class="hero-foot">
+                <div>已接入平台<strong>{:count(array_filter($counts))}<small> / {:count($counts)}</small></strong></div>
+                <div>可用代理<strong>{$proxies}</strong></div>
+            </div>
+        </section>
+        <section class="box shortcuts">
+            <h2>快捷操作</h2>
+            <div>
+                <a href="/user/server/digitalocean"><span><svg class="ico"><use href="/static/img/icons.svg#server"/></svg></span>Droplets</a>
+                <a href="/user/server/linode"><span><svg class="ico"><use href="/static/img/icons.svg#layers"/></svg></span>Linode 实例</a>
+                <a href="/user/proxy"><span><svg class="ico"><use href="/static/img/icons.svg#network"/></svg></span>代理管理</a>
+                <a href="/user/server/azure/rule"><span><svg class="ico"><use href="/static/img/icons.svg#activity"/></svg></span>流量控制</a>
+            </div>
+        </section>
+        <section class="box cloud-list">
+            <div class="box-title"><h2>云平台</h2><span class="count">{:count($counts)}</span></div>
+            <div class="platform-row platform-head"><span>服务商</span><span>账户数</span><span>接入状态</span><span>操作</span></div>
+            {volist name="counts" id="number"}
+            <div class="platform-row" data-provider="{$key}">
+                <a href="/user/{$key}"><img class="cloud-logo" src="/static/img/{$key}.svg" alt=""><strong>{$key}</strong></a>
+                <span>{$number}</span>
+                <div>{if $number > 0}<span class="pill green">已接入</span>{else /}<span class="pill">未接入</span>{/if}</div>
+                <div>
+                    {if $number > 0}<a href="/user/{$key}">管理账户</a>
+                    {else /}<a href="/user/{$key}/create">添加账户</a>{/if}
+                    {if $key != 'alibaba'}<a href="/user/server/{$key}">实例</a>{/if}
                 </div>
             </div>
+            {/volist}
+        </section>
+        <div class="dash-rail">
+            <section class="box" id="news">
+                <div class="box-title"><h2>站点公告</h2><svg class="ico"><use href="/static/img/icons.svg#megaphone"/></svg></div>
+                {volist name="anns" id="ann"}
+                <details class="news"><summary>{$ann.title}<small>{:date('m-d', $ann.created_at)}</small></summary><div class="mdui-typo">{$ann.content | raw}</div></details>
+                {/volist}
+                {if count($anns) == 0}<div class="no-news"><svg class="ico"><use href="/static/img/icons.svg#mail"/></svg>暂无新公告</div>{/if}
+            </section>
+            <section class="box recent">
+                <div class="box-title"><h2>最近登录</h2><a href="/user/login">查看全部 <svg class="ico"><use href="/static/img/icons.svg#chevron-right"/></svg></a></div>
+                {volist name="logs" id="log"}
+                <div class="log"><span class="tint"><svg class="ico"><use href="/static/img/icons.svg#monitor"/></svg></span><div><b>{$log.ip}</b><small>{$log.created_at}</small></div><span class="pill {if $log.status == '成功'}green{else /}red{/if}">{$log.status}</span></div>
+                {/volist}
+                {if count($logs) == 0}<div class="no-news">暂无登录记录</div>{/if}
+            </section>
         </div>
-        {/volist}
     </div>
 </main>
-
-</body>
 {include file="../app/view/user/footer.html" /}
-
-</html>
+</body></html>

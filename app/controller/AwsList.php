@@ -7,17 +7,15 @@ class AwsList
     public static function instanceSizes()
     {
         return [
-            // 免费套餐资格机型（2025-07-15 后注册的新账号只能创建这些，其他机型会报
-            // "not eligible for Free Tier"；升级为付费计划后不受限制）
-            't3.micro' => '2 vCPU, 1 GiB 内存【免费套餐】',
-            't3.small' => '2 vCPU, 2 GiB 内存【免费套餐】',
-            't4g.micro' => '2 vCPU, 1 GiB 内存【免费套餐 ARM】',
-            't4g.small' => '2 vCPU, 2 GiB 内存【免费套餐 ARM】',
-            'c7i-flex.large' => '2 vCPU, 4 GiB 内存【免费套餐】',
-            'm7i-flex.large' => '2 vCPU, 8 GiB 内存【免费套餐】',
+            't3.micro' => '2 vCPU, 1 GiB 内存',
+            't3.small' => '2 vCPU, 2 GiB 内存',
+            't4g.micro' => '2 vCPU, 1 GiB 内存',
+            't4g.small' => '2 vCPU, 2 GiB 内存',
+            'c7i-flex.large' => '2 vCPU, 4 GiB 内存',
+            'm7i-flex.large' => '2 vCPU, 8 GiB 内存',
             // T2 系列 (burstable, x86)
             't2.nano' => '1 vCPU, 0.5 GiB 内存',
-            't2.micro' => '1 vCPU, 1 GiB 内存【旧账号免费套餐】',
+            't2.micro' => '1 vCPU, 1 GiB 内存',
             't2.small' => '1 vCPU, 2 GiB 内存',
             't2.medium' => '2 vCPU, 4 GiB 内存',
             't2.large' => '2 vCPU, 8 GiB 内存',
@@ -189,6 +187,6 @@ class AwsList
     {
         $family = explode('.', $size)[0];
 
-        return (bool) preg_match('/\d+g/', $family);
+        return $family === 'a1' || (bool) preg_match('/\d+g/', $family);
     }
 }

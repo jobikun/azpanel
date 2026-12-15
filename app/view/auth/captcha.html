@@ -1,0 +1,13 @@
+{if $verify.captcha_provider == 'think-captcha'}
+<div class="field">
+    <label for="code">图形验证码</label>
+    <div class="row">
+        <input id="code" name="code" placeholder="输入图中字符" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <button type="button" class="captcha" aria-label="更换验证码" title="点击换一张">{:captcha_img()}</button>
+    </div>
+</div>
+{/if}
+{if $verify.captcha_provider == 'hcaptcha'}
+<div class="h-captcha" data-sitekey="{$verify.hcaptcha_site_key}"></div>
+<script src="https://js.hcaptcha.com/1/api.js" defer></script>
+{/if}

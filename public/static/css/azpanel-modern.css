@@ -1,146 +1,3 @@
-html {
-    background: #f5f7fb;
-}
-
-body {
-    min-height: 100vh;
-    background:
-        radial-gradient(circle at top left, rgba(37, 99, 235, 0.10), transparent 28rem),
-        linear-gradient(180deg, #f8fafc 0%, #eef2f7 100%);
-    color: #172033;
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-    letter-spacing: 0;
-}
-
-a {
-    color: #2563eb;
-}
-
-.az-appbar .mdui-toolbar {
-    min-height: 64px;
-    background: rgba(15, 23, 42, 0.92) !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 16px 48px rgba(15, 23, 42, 0.16);
-    backdrop-filter: blur(16px);
-}
-
-.az-brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 700;
-}
-
-.az-brand-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
-    background: #2563eb;
-    color: #fff;
-    font-size: 20px;
-}
-
-.az-drawer {
-    width: 280px;
-    border-right: 1px solid #e5e7eb;
-    background: rgba(255, 255, 255, 0.96);
-    box-shadow: 8px 0 32px rgba(15, 23, 42, 0.06);
-}
-
-/* MDUI reserves 240px for a desktop drawer; keep it aligned with our 280px drawer. */
-@media (min-width: 1024px) {
-    body.mdui-drawer-body-left {
-        padding-left: 280px;
-    }
-
-    .az-drawer {
-        width: 280px;
-    }
-}
-
-.az-drawer-head {
-    padding: 24px 22px 18px;
-}
-
-.az-drawer-title {
-    margin: 0;
-    color: #0f172a;
-    font-size: 20px;
-    font-weight: 800;
-}
-
-.az-drawer-subtitle {
-    margin: 6px 0 0;
-    color: #64748b;
-    font-size: 12px;
-}
-
-.az-drawer > .mdui-list {
-    padding: 6px 12px 24px;
-}
-
-.az-drawer .mdui-list-item,
-.az-drawer .mdui-collapse-item-header {
-    min-height: 36px;
-    margin: 2px 0;
-    border-radius: 8px;
-    color: #334155;
-}
-
-.az-drawer .mdui-list-item:hover,
-.az-drawer .mdui-collapse-item-header:hover {
-    background: #eff6ff;
-    color: #1d4ed8;
-}
-
-.az-drawer .az-nav-active {
-    background: #eaf2ff;
-    color: #1d4ed8 !important;
-    font-weight: 800;
-}
-
-.az-drawer .az-nav-parent-active > .mdui-collapse-item-header {
-    background: #f3f7ff;
-    color: #1d4ed8;
-    font-weight: 800;
-}
-
-.az-drawer .mdui-list-item-icon {
-    color: #64748b !important;
-}
-
-/* Let MDUI own the collapse height; this only prevents submenu text from peeking out. */
-.az-drawer .mdui-collapse-item-body {
-    overflow: hidden !important;
-}
-
-.az-drawer .mdui-collapse-item-body .mdui-list {
-    padding: 0 0 6px 0;
-}
-
-.az-drawer .mdui-collapse-item-body .mdui-list-item {
-    min-height: 36px;
-    margin: 0;
-    padding-left: 72px;
-    color: #64748b;
-    font-size: 14px;
-}
-
-.az-drawer-footer {
-    margin: 14px 0 0;
-    padding: 14px 16px 2px;
-    border-top: 1px solid #e5e7eb;
-    color: #64748b;
-    font-size: 12px;
-}
-
-.az-drawer-footer a {
-    color: #64748b;
-}
-
 .az-main {
     max-width: 1420px;
     margin: 0 auto;
@@ -177,7 +34,7 @@ a {
 .mdui-dialog {
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 8px;
-    box-shadow: 0 18px 46px rgba(15, 23, 42, 0.08);
+    box-shadow: var(--shadow);
 }
 
 .mdui-card-content {
@@ -249,48 +106,6 @@ a {
 .mdui-select,
 select {
     max-width: 100%;
-}
-
-.az-auth-body {
-    display: flex;
-    min-height: 100vh;
-    align-items: center;
-    justify-content: center;
-    padding: 28px;
-    background:
-        radial-gradient(circle at 15% 20%, rgba(37, 99, 235, 0.18), transparent 30rem),
-        radial-gradient(circle at 85% 10%, rgba(20, 184, 166, 0.12), transparent 26rem),
-        #f8fafc;
-}
-
-.az-auth-card {
-    width: 100%;
-    max-width: 430px;
-    border-radius: 8px;
-}
-
-.az-auth-title {
-    margin: 0;
-    color: #0f172a;
-    font-size: 28px;
-    font-weight: 800;
-}
-
-.az-auth-subtitle {
-    margin: 8px 0 22px;
-    color: #64748b;
-}
-
-.az-auth-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-top: 20px;
-}
-
-.az-auth-actions .mdui-btn {
-    margin: 0;
 }
 
 .az-status-running {
@@ -369,7 +184,7 @@ select {
 .az-cloud-page .mdui-card {
     overflow: visible;
     border-color: #dfe6ef;
-    box-shadow: 0 12px 34px rgba(15, 23, 42, .055);
+    box-shadow: var(--shadow);
 }
 
 .az-cloud-page .mdui-card > .mdui-card-actions:only-child {
@@ -510,7 +325,7 @@ select {
     border: 1px solid #dfe6ef;
     border-radius: 9px;
     background: rgba(255, 255, 255, .92);
-    box-shadow: 0 12px 34px rgba(15, 23, 42, .055);
+    box-shadow: var(--shadow);
 }
 
 .az-toolbar-card {
@@ -835,7 +650,7 @@ select {
     }
 
     .az-form-shell {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .az-help-card {
@@ -997,7 +812,7 @@ select {
     }
 
     .az-info-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .az-info-row {
@@ -1937,7 +1752,7 @@ select {
     }
 
     .httpdns-account-main > div {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .httpdns-account-key {
@@ -1945,7 +1760,7 @@ select {
     }
 
     .httpdns-doh-copy-row {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .httpdns-doh-copy-row .mdui-btn {
@@ -1973,7 +1788,7 @@ select {
     }
 
     .httpdns-scope-options {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .httpdns-scope-status-card,
@@ -2003,7 +1818,7 @@ select {
     .httpdns-form-grid,
     .httpdns-form-grid-two,
     .httpdns-settings-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .httpdns-slide-panel {

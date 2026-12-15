@@ -96,6 +96,9 @@ class UserAzureServerRule extends UserBase
         }
 
         $rule = ControlRule::where('user_id', session('user_id'))->find($id);
+        if (!$rule) {
+            return json(Tools::msg('0', '更新失败', '规则不存在或不可用'), 404);
+        }
         $rule->name = $rule_name;
         $rule->index = $rule_index;
         $rule->time = $rule_time;

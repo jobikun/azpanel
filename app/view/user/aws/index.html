@@ -56,6 +56,13 @@
                                 <button class="mdui-btn mdui-btn-raised mdui-btn-dense mdui-ripple mdui-color-blue-grey"
                                     mdui-menu="{target: '#action-{$account.id}', fixed: true}">操作</button>
                                 <ul class="mdui-menu" id="action-{$account.id}">
+                                    {if $account->judgmentState() === 'Enabled'}
+                                    <li class="mdui-menu-item">
+                                        <a class="mdui-ripple" href="/user/server/aws?id={$account.id}">
+                                            <i class="mdui-menu-item-icon mdui-icon material-icons">dns</i>管理实例
+                                        </a>
+                                    </li>
+                                    {/if}
                                     <li class="mdui-menu-item">
                                         <a target="_blank" class="mdui-ripple" href="/user/aws/{$account.id}/edit">
                                             <i class="mdui-menu-item-icon mdui-icon material-icons">edit</i>编辑信息
@@ -185,8 +192,8 @@
 
     $('#submit-refresh').click(function () {
         var load = new mdui.alert('<p id=\"hint\">准备中</p><div class=\"mdui-progress\"><div class=\"mdui-progress-determinate\"></div></div>', '进行中');
-        var cycle = setInterval(getProgress, 500);
-        uuid = guid();
+        var uuid = guid();
+        var cycle = setInterval(function () { getProgress(uuid); }, 500);
 
         $.ajax({
             method: 'PUT',
@@ -208,7 +215,8 @@
             },
             error: function (jqXHR, textStatus, errorThrown) {
                 clearInterval(cycle);
-                console.log('false');
+                load.close();
+                mdui.alert('刷新请求未完成，请稍后核对账户状态');
             }
         });
     });
@@ -300,15 +308,16 @@
         );
     };
 
-    function getProgress() {
+    function getProgress(uuid) {
         $.ajax({
             method: 'GET',
             url: "/user/progress/" + uuid,
             dataType: "json",
             success: function (data) {
-                var width = data.schedule + '%';
+                var width = Math.min(100, Math.max(0, Number(data.schedule) || 0)) + '%';
                 $('.mdui-progress-determinate').css('width', width);
-                $('#hint').replaceWith("<p id=\"hint\">" + data.current + "</p>");
+                var hint = document.getElementById('hint');
+                if (hint) hint.textContent = String(data.current || '');
             }
         });
     }
