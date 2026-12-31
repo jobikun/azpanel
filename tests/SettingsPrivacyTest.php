@@ -54,7 +54,7 @@ $db->execute('CREATE TABLE ssh_key (id INTEGER PRIMARY KEY, user_id INTEGER, pub
 
 const MARKER = 'SettingsSecret9';
 $preferences = [
-    'vm_default_identity' => 'vmowner', 'vm_default_credentials' => MARKER . 'Vm',
+    'vm_default_identity' => 'vmowner', 'vm_default_credentials' => MARKER . 'Vm"<&\'>&amp;',
     'vm_default_script' => '', 'vm_size' => 'Standard_D2s_v3', 'vm_image' => 'Debian_13',
     'vm_location' => 'eastasia', 'vm_disk_size' => '32',
 ];
@@ -120,13 +120,26 @@ function settingsRequest(string $action, ?array $body = null, ?string $csrf = 't
         $result = $error->getResponse();
     }
     $content = $result instanceof Response ? $result->getContent() : $result;
-    verifySetting(!str_contains($content, MARKER), "$action exposed a stored or submitted secret");
+    $visiblePassword = '';
+    if ($action === 'profile' && (is_string($result) || $result->getCode() === 200)) {
+        verifySetting($result instanceof Response && $result->getHeader('Cache-Control') === 'no-store', 'Profile must not be cached');
+        $visiblePassword = savedProfile((int) session('user_id'))['vm_default_credentials'] ?? '';
+        verifySetting(preg_match('/<input\b[^>]*\bid="vm_default_credentials"[^>]*>/i', $content, $input) === 1
+            && str_contains($input[0], 'type="text"')
+            && str_contains($input[0], 'value="' . htmlspecialchars($visiblePassword, ENT_QUOTES, 'UTF-8') . '"'),
+            'Profile must show the current user’s escaped VM password in plain text');
+        verifySetting(!str_contains($content, 'data-reveal="vm_default_credentials"')
+            && !str_contains($input[0], 'placeholder='), 'VM password has no visibility toggle or overlapping hint');
+    }
+    verifySetting(substr_count($content, MARKER) === substr_count($visiblePassword, MARKER),
+        "$action exposed an unexpected stored or submitted secret");
     return $result;
 }
 
 function settingsPage(string $action, string $publicValue, array $secretFields): void
 {
-    $html = settingsRequest($action);
+    $result = settingsRequest($action);
+    $html = $result instanceof Response ? $result->getContent() : $result;
     verifySetting(is_string($html) && str_contains($html, $publicValue), "$action should render non-sensitive settings");
     verifySetting(str_contains($html, 'name="cloud-csrf" content="test-csrf"'), "$action should supply a CSRF token");
     foreach ($secretFields as $id) {
@@ -166,9 +179,10 @@ session('is_login', 1);
 settingsBlocked('telegramIndex', null, null, 302, '/user');
 settingsBlocked('emailSave', ['smtp_password' => MARKER . 'Denied'] + $smtp, 'test-csrf', 302, '/user');
 verifySetting(Config::group('smtp') === $smtp, 'Non-admin writes must not persist');
-settingsPage('profile', 'notify1@example.test', ['vm_default_credentials']);
+$panelPasswordFields = ['now_passwd', 'new_passwd', 'again_passwd'];
+settingsPage('profile', 'notify1@example.test', $panelPasswordFields);
 verifySetting(!isset($app->view->personalise['vm_default_credentials']) && !isset($app->view->telegram['telegram_token'])
-    && !isset($app->view->profile['passwd']) && !isset($app->view->profile['personalise']), 'Profile view model must omit credentials');
+    && !isset($app->view->profile['passwd']) && !isset($app->view->profile['personalise']), 'Shared view data must omit credentials');
 
 $newProfile = ['vm_default_identity' => 'vmguest', 'vm_default_credentials' => MARKER . 'NewVm', 'user_id' => 2] + $preferences;
 foreach ([null, 'invalid'] as $token) {
@@ -183,7 +197,10 @@ verifySetting(savedProfile()['vm_default_credentials'] === $preferences['vm_defa
 saveSetting('savePersonalise', $newProfile);
 verifySetting(savedProfile()['vm_default_credentials'] === $newProfile['vm_default_credentials']
     && savedProfile(2) === $preferences + ['extra' => 2], 'Password replaced only for current user');
-settingsPage('profile', 'vmguest', ['vm_default_credentials']);
+settingsPage('profile', 'vmguest', $panelPasswordFields);
+session('user_id', 2);
+settingsPage('profile', 'notify2@example.test', $panelPasswordFields);
+session('user_id', 1);
 
 $db->table('user')->where('id', 1)->update(['is_admin' => 1]);
 session('is_admin', 1);

@@ -135,7 +135,7 @@ class UserDashboard extends UserBase
         $telegram = Config::group('telegram');
         $switch = Config::group('switch');
         $personalise = json_decode($profile->personalise, true);
-        unset($personalise['vm_default_credentials'], $telegram['telegram_token']);
+        unset($telegram['telegram_token']);
         $profile = $profile->hidden(['passwd', 'personalise'])->toArray();
 
         $refresh_setting = AutoRefresh::where('user_id', $user_id)->find();
@@ -159,13 +159,13 @@ class UserDashboard extends UserBase
         View::assign('profile', $profile);
         View::assign('ssh_key', $ssh_key);
         View::assign('telegram', $telegram);
-        View::assign('personalise', $personalise);
         View::assign('refresh_setting', $refresh_setting);
         View::assign('sizes', AzureList::sizes());
         View::assign('images', AzureList::images());
         View::assign('locations', AzureList::locations());
         View::assign('disk_sizes', AzureList::diskSizes());
-        return View::fetch('../app/view/user/profile.html');
+        return response(View::fetch('../app/view/user/profile.html', ['personalise' => $personalise]))
+            ->header(['Cache-Control' => 'no-store']);
     }
 
     public function savePasswd()
