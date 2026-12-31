@@ -55,6 +55,22 @@ php think createAdmin --email="$ADMIN_EMAIL" --passwd="$ADMIN_PASSWORD"
 
 4. 从 `/login` 登录，核对站点设置和注册策略，再按平台文档接入账户。服务器配置可参考 [LNMP](https://github.com/azpanel/azpanel/wiki/lnmp.org) 或 [宝塔](docs/bt.cn.md) 安装教程。
 
+## 本机配置与提交检查
+
+把真实数据库配置放在本机 `.env`，云账户密钥保留在 `storage/cloud-token.key`。私人笔记可放在 `.private/`。不要强制添加这些文件。发布源码包请从已检查的提交执行 `git archive`，避免把工作目录中的本机文件一起打包。
+
+安装 Gitleaks 8.30 或更高版本后，可以在仓库根目录启用提交、提交说明和推送检查。已有自定义 Git 钩子时，请将检查合并到现有流程中。以下命令适用于使用默认钩子目录的新克隆。
+
+```sh
+hooks=$(git rev-parse --git-path hooks)
+mkdir -p "$hooks"
+for hook in pre-commit commit-msg pre-push; do
+    if [ ! -e "$hooks/$hook" ]; then
+        install -m 755 scripts/privacy-hook "$hooks/$hook"
+    fi
+done
+```
+
 ## 本地验证
 
 安装 Composer 依赖并启用 `pdo_sqlite` 后，在项目根目录运行以下命令。云接口测试使用模拟响应，不需要真实令牌。实际容量、计费和远端任务结果需要在目标账户中确认。

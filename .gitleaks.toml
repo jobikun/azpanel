@@ -1,0 +1,45 @@
+title = "AZPanel privacy checks"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "local-private-file"
+description = "Local configuration, credentials or private notes"
+path = '''(?i)(^|/)(?:\.private/|\.aws/|\.env(?:$|\.(?:local|production|prod|staging|development|dev|test|testing|backup|bak)(?:\.|$))|\.envrc$|(?:auth|service-account[^/]*)\.json$|(?:id_rsa|id_ed25519|\.netrc|\.npmrc)$|[^/]+\.(?:key|pem|p12|pfx|keystore|jks|mobileprovision|sqlite3?|bak)$|cloud-token\.key(?:\.|$)|[^/]+\.(?:local|private)\.(?:json|ya?ml)$)'''
+
+[[rules]]
+id = "local-home-path"
+description = "Absolute workstation path"
+regex = '''(?i)(?:/Users/|[A-Z]:[\\/]+Users[\\/]+|/home/)[a-z0-9_][a-z0-9_.-]*[\\/]'''
+
+[[rules]]
+id = "cloud-service-password"
+description = "Credential embedded in a cloud configuration example"
+regex = '''(?i)["'](?:password|client_secret|clientSecret|secretAccessKey)["']\s*:\s*["']([a-z0-9+_~.!/@#$%&*=-]{20,})["']'''
+secretGroup = 1
+entropy = 3.5
+
+[[rules]]
+id = "proxy-with-password"
+description = "Proxy URL with embedded credentials"
+regex = '''(?i)(?:https?|socks5h?)://[a-z0-9_%+.~-]{2,}:([^\s/@'"]{6,})@[^/\s"']+'''
+secretGroup = 1
+# The URL-encoding assertion uses the literal value p%40ss.
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''(^|/)tests/PanelAccessTest\.php$''']
+regexes = ['''^p%40ss$''']
+
+[[rules]]
+id = "test-email"
+description = "Use reserved email domains in test data"
+path = '''(?i)(^|/)(tests?|fixtures|examples?)/'''
+regex = '''(?i)[a-z0-9._+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}'''
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = [
+    '''(?i)@(?:[a-z0-9-]+\.)*example\.(?:com|org|net)$''',
+    '''(?i)\.(?:invalid|test|example|localhost)$''',
+    '''(?i)@(?:test|demo|fake|mock|example)[a-z0-9-]*\.iam\.gserviceaccount\.com$''',
+]

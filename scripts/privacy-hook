@@ -1,0 +1,54 @@
+#!/bin/sh
+# Install copies in the local Git hooks directory. Never read a live .env file.
+set -eu
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+private="$common/azpanel-privacy"
+scanner="$private/gitleaks"
+if [ ! -x "$scanner" ]; then
+    scanner=$(command -v gitleaks) || {
+        echo 'AZPanel needs Gitleaks to run the privacy checks.' >&2
+        exit 1
+    }
+fi
+rules="$private/rules.toml"
+if [ ! -r "$rules" ]; then
+    rules=.gitleaks.toml
+fi
+
+scan() {
+    "$scanner" "$@" --config "$rules" --redact=100 --no-banner --no-color \
+        --ignore-gitleaks-allow --max-archive-depth 3 --max-decode-depth 5
+}
+
+case "${0##*/}" in
+    pre-commit)
+        # A forced add can bypass ignore rules. Check the index, not untracked files.
+        if git diff --cached --name-only --diff-filter=ACMRT -z |
+            git check-ignore --no-index --stdin -z >/dev/null; then
+            echo 'Blocked an ignored file in the index. Unstage the private file and retry.' >&2
+            exit 1
+        fi
+        scan git --pre-commit --staged
+        ;;
+    commit-msg)
+        scan stdin < "$1"
+        ;;
+    pre-push)
+        # Scan every reachable commit, including the first push and rewritten branches.
+        tips=
+        while read -r local_ref oid remote_ref old_oid; do
+            case "$oid" in
+                *[!0]*) ;;
+                *) continue ;; # ref deletion
+            esac
+            commit=$(git rev-parse --verify "$oid^{commit}") || exit 1
+            tips="$tips $commit"
+        done
+        [ -n "$tips" ] || exit 0
+        scan git --log-opts="--full-history --diff-merges=first-parent$tips"
+        ;;
+    *)
+        echo 'Install this file as pre-commit, commit-msg and pre-push.' >&2
+        exit 1
+        ;;
+esac
